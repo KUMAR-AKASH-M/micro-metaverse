@@ -7,7 +7,6 @@ import MapboxGL, {
   Layer,
   Marker,
   NavigationControl,
-  Popup,
   ScaleControl,
 } from 'react-map-gl/mapbox';
 import 'mapbox-gl/dist/mapbox-gl.css';
@@ -18,46 +17,21 @@ import io from 'socket.io-client';
 const socket = io(import.meta.env.VITE_SERVER_URL);
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
-// ── Campus Config ───────────────────────────────────────────────
-const LPU_CENTER = { lat: 31.2536, lng: 75.7036 };
-const LPU_BOUNDS = [
-  [75.6900, 31.2400],
-  [75.7200, 31.2700],
-];
-const MOVE_STEP = 0.00001;
+const LPU_CENTER  = { lat: 31.2536, lng: 75.7036 };
+const LPU_BOUNDS  = [[75.6900, 31.2400], [75.7200, 31.2700]];
+const MOVE_STEP   = 0.00001;
 const MOVEMENT_KEYS = new Set(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright']);
+const CHAT_RADIUS_M = 100;
+const ROOM_JOIN_M   = 60;
 
-// ── Proximity constants ─────────────────────────────────────────
-const CHAT_RADIUS_M   = 100;  // metres — chat visible range
-const ROOM_JOIN_M     = 60;   // metres — proximity to join room chat
-
-// ── Haversine distance (metres) ─────────────────────────────────
 function haversine(lat1, lng1, lat2, lng2) {
   const R = 6371000;
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-  const Δλ = ((lng2 - lng1) * Math.PI) / 180;
-  const a = Math.sin(Δφ/2)**2 + Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+  const f1 = (lat1 * Math.PI) / 180, f2 = (lat2 * Math.PI) / 180;
+  const df = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lng2 - lng1) * Math.PI) / 180;
+  const a = Math.sin(df/2)**2 + Math.cos(f1)*Math.cos(f2)*Math.sin(dl/2)**2;
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
 }
-
-// ── 3D Buildings Layer ──────────────────────────────────────────
-const buildingLayer = {
-  id: '3d-buildings',
-  source: 'composite',
-  'source-layer': 'building',
-  filter: ['==', 'extrude', 'true'],
-  type: 'fill-extrusion',
-  minzoom: 15,
-  paint: {
-    'fill-extrusion-color': '#0d1526',
-    'fill-extrusion-height': ['get', 'height'],
-    'fill-extrusion-base': ['get', 'min_height'],
-    'fill-extrusion-opacity': 0.85,
-  },
-};
-
 function clampToCampus(lat, lng) {
   return {
     lat: Math.min(LPU_BOUNDS[1][1], Math.max(LPU_BOUNDS[0][1], lat)),
@@ -65,88 +39,124 @@ function clampToCampus(lat, lng) {
   };
 }
 
-// ── Room Marker Component ───────────────────────────────────────
-function RoomMarker({ room, isNearby, myId, onDelete, onClick }) {
+import {
+  Camera, Map, Plus, MessageSquare, MapPin, Users, X, Send,
+  Globe, House, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
+  Mic, MicOff,
+} from 'lucide-react';
+
+// Thin size-normalised wrappers so call-sites don't need to repeat size
+const Icon = {
+  Camera:        (p) => <Camera        size={14} {...p} />,
+  Map:           (p) => <Map           size={14} {...p} />,
+  Plus:          (p) => <Plus          size={14} {...p} />,
+  MessageSquare: (p) => <MessageSquare size={14} {...p} />,
+  MapPin:        (p) => <MapPin        size={14} {...p} />,
+  Users:         (p) => <Users         size={12} {...p} />,
+  X:             (p) => <X             size={14} {...p} />,
+  Send:          (p) => <Send          size={14} {...p} />,
+  Globe:         (p) => <Globe         size={15} {...p} />,
+  Home:          (p) => <House         size={16} {...p} />,
+  ArrowUp:       (p) => <ArrowUp       size={16} strokeWidth={2.5} {...p} />,
+  ArrowDown:     (p) => <ArrowDown     size={16} strokeWidth={2.5} {...p} />,
+  ArrowLeft:     (p) => <ArrowLeft     size={16} strokeWidth={2.5} {...p} />,
+  ArrowRight:    (p) => <ArrowRight    size={16} strokeWidth={2.5} {...p} />,
+  Mic:           (p) => <Mic           size={16} {...p} />,
+  MicOff:        (p) => <MicOff        size={16} {...p} />,
+};
+
+// ── Toolbar Button ──────────────────────────────────────────────
+function ToolbarBtn({ icon, label, onClick, active, accentColor, badge }) {
+  const [hover, setHover] = useState(false);
+  const ac = accentColor || '#4f8ef7';
+  return (
+    <button
+      onClick={onClick}
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      title={label}
+      style={{
+        display: 'flex', alignItems: 'center', gap: 7,
+        padding: '9px 14px',
+        background: active ? `${ac}18` : hover ? 'rgba(255,255,255,0.06)' : 'rgba(15,20,35,0.9)',
+        backdropFilter: 'blur(12px)',
+        border: `1px solid ${active ? `${ac}55` : hover ? 'rgba(255,255,255,0.15)' : 'rgba(255,255,255,0.08)'}`,
+        borderRadius: 10, color: active ? ac : hover ? '#e2e8f0' : '#94a3b8',
+        fontFamily: "'Inter', sans-serif",
+        fontWeight: 500, fontSize: 12, cursor: 'pointer',
+        transition: 'all 0.15s ease', whiteSpace: 'nowrap',
+        letterSpacing: '0.01em',
+        boxShadow: active ? `0 0 12px ${ac}30` : '0 2px 8px rgba(0,0,0,0.3)',
+        position: 'relative',
+      }}
+    >
+      {icon}{label}
+      {badge && (
+        <span style={{
+          position: 'absolute', top: -4, right: -4,
+          width: 8, height: 8, borderRadius: '50%', background: '#22c55e',
+          border: '1.5px solid rgba(15,20,35,0.9)',
+        }} />
+      )}
+    </button>
+  );
+}
+
+// ── Room Marker ─────────────────────────────────────────────────
+function RoomMarker({ room, isNearby, onClick }) {
   return (
     <Marker latitude={room.lat} longitude={room.lng} anchor="bottom">
-      <div
-        onClick={() => onClick && onClick(room)}
-        title={room.name}
-        style={{
-          display: 'flex', flexDirection: 'column', alignItems: 'center',
-          cursor: 'pointer', userSelect: 'none',
-        }}
-      >
-        {/* Outer pulse ring */}
-        <div style={{
-          position: 'relative',
-          width: 48, height: 48,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-        }}>
-          {/* Animated pulse */}
+      <div onClick={() => onClick && onClick(room)} title={room.name}
+        style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer', userSelect: 'none' }}>
+        <div style={{ position: 'relative', width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{
-            position: 'absolute', inset: 0,
-            borderRadius: '50%',
-            background: 'rgba(155,109,255,0.25)',
-            border: '2px solid rgba(155,109,255,0.8)',
-            animation: 'pulse-ring 2s ease-out infinite',
+            position: 'absolute', inset: -4, borderRadius: '50%',
+            border: `2px solid ${isNearby ? 'rgba(34,197,94,0.5)' : 'rgba(139,92,246,0.4)'}`,
+            animation: 'pulse-ring 2.5s ease-out infinite',
           }} />
-          {/* Core icon */}
           <div style={{
             width: 40, height: 40, borderRadius: '50%',
-            background: isNearby
-              ? 'linear-gradient(135deg, rgba(0,212,170,0.3), rgba(155,109,255,0.3))'
-              : 'linear-gradient(135deg, rgba(155,109,255,0.3), rgba(79,142,247,0.2))',
-            border: `2px solid ${isNearby ? 'rgba(0,212,170,0.9)' : 'rgba(155,109,255,0.8)'}`,
+            background: isNearby ? 'rgba(34,197,94,0.15)' : 'rgba(139,92,246,0.15)',
+            border: `1.5px solid ${isNearby ? 'rgba(34,197,94,0.7)' : 'rgba(139,92,246,0.7)'}`,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: 18, boxShadow: isNearby
-              ? '0 0 20px rgba(0,212,170,0.5)'
-              : '0 0 20px rgba(155,109,255,0.4)',
-            zIndex: 1, position: 'relative',
-          }}>🏠</div>
+            color: isNearby ? '#22c55e' : '#a78bfa',
+            boxShadow: isNearby ? '0 0 12px rgba(34,197,94,0.3)' : '0 0 12px rgba(139,92,246,0.25)',
+          }}>
+            <Icon.Home />
+          </div>
         </div>
-        {/* Label */}
         <div style={{
-          marginTop: 4,
-          background: 'rgba(8,11,20,0.92)',
-          backdropFilter: 'blur(8px)',
-          border: `1px solid ${isNearby ? 'rgba(0,212,170,0.5)' : 'rgba(155,109,255,0.4)'}`,
-          color: isNearby ? '#00d4aa' : '#c8a8ff',
-          fontSize: 10, fontWeight: 700, padding: '2px 8px',
-          borderRadius: 999, whiteSpace: 'nowrap',
-          letterSpacing: '0.5px', textTransform: 'uppercase',
+          marginTop: 5, background: 'rgba(10,14,26,0.93)',
+          border: `1px solid ${isNearby ? 'rgba(34,197,94,0.4)' : 'rgba(139,92,246,0.35)'}`,
+          color: isNearby ? '#86efac' : '#c4b5fd',
+          fontSize: 9, fontWeight: 600, padding: '2px 8px',
+          borderRadius: 6, whiteSpace: 'nowrap',
+          letterSpacing: '0.04em', textTransform: 'uppercase',
           fontFamily: "'Inter', sans-serif",
         }}>
-          {room.name.length > 14 ? room.name.slice(0, 14) + '…' : room.name}
-          {isNearby && ' ✓'}
+          {room.name.length > 16 ? room.name.slice(0, 16) + '…' : room.name}
         </div>
       </div>
     </Marker>
   );
 }
 
-// ── Player Name Marker ─────────────────────────────────────────
+// ── Player Name Tag ─────────────────────────────────────────────
 function PlayerNameMarker({ pos, name, isMe }) {
   return (
     <Marker latitude={pos.lat} longitude={pos.lng} anchor="bottom">
-      <div style={{
-        display: 'flex', flexDirection: 'column', alignItems: 'center',
-        pointerEvents: 'none',
-        transform: 'translateY(-60px)', // lift above the 3D avatar
-      }}>
+      <div style={{ transform: 'translateY(-62px)', pointerEvents: 'none', display: 'flex', justifyContent: 'center' }}>
         <div style={{
-          background: isMe ? 'rgba(0,212,170,0.12)' : 'rgba(8,11,20,0.88)',
-          backdropFilter: 'blur(8px)',
-          border: `1px solid ${isMe ? 'rgba(0,212,170,0.6)' : 'rgba(79,142,247,0.45)'}`,
-          color: isMe ? '#00d4aa' : '#e2ebff',
+          background: 'rgba(10,14,26,0.88)', backdropFilter: 'blur(10px)',
+          border: `1px solid ${isMe ? 'rgba(34,197,94,0.55)' : 'rgba(148,163,184,0.25)'}`,
+          color: isMe ? '#86efac' : '#e2e8f0',
           fontFamily: "'Inter', sans-serif",
-          fontSize: '11px', fontWeight: 700,
-          padding: '3px 10px', borderRadius: '999px',
-          whiteSpace: 'nowrap',
-          boxShadow: '0 2px 12px rgba(0,0,0,0.5)',
-          letterSpacing: '0.3px',
+          fontSize: '11px', fontWeight: 600,
+          padding: '3px 9px', borderRadius: 6,
+          whiteSpace: 'nowrap', letterSpacing: '0.01em',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
         }}>
-          {isMe ? `${name} (you)` : name}
+          {isMe ? `${name} · you` : name}
         </div>
       </div>
     </Marker>
@@ -157,233 +167,195 @@ function PlayerNameMarker({ pos, name, isMe }) {
 function ChatPanel({ messages, myId, activeRoom, onSend, onClose }) {
   const [text, setText] = useState('');
   const bottomRef = useRef(null);
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
-
-  const send = () => {
-    const t = text.trim();
-    if (!t) return;
-    onSend(t);
-    setText('');
-  };
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+  const send = () => { const t = text.trim(); if (!t) return; onSend(t); setText(''); };
 
   return (
     <div style={{
-      position: 'absolute', bottom: 90, right: 16,
-      width: 320, maxHeight: 400,
+      position: 'absolute', bottom: 88, right: 14, width: 308,
       display: 'flex', flexDirection: 'column',
-      background: 'rgba(8,11,20,0.92)',
-      backdropFilter: 'blur(20px)',
-      border: '1px solid rgba(99,179,237,0.15)',
-      borderRadius: 20,
-      boxShadow: '0 20px 60px rgba(0,0,0,0.6)',
-      zIndex: 30,
-      animation: 'slide-up 0.3s ease',
-      overflow: 'hidden',
+      background: 'rgba(10,14,26,0.95)', backdropFilter: 'blur(20px)',
+      border: '1px solid rgba(255,255,255,0.08)', borderRadius: 14,
+      boxShadow: '0 8px 32px rgba(0,0,0,0.5)', zIndex: 30,
+      animation: 'slide-up 0.25s ease', overflow: 'hidden',
       fontFamily: "'Inter', sans-serif",
     }}>
-      {/* Header */}
-      <div style={{
-        padding: '12px 16px',
-        borderBottom: '1px solid rgba(99,179,237,0.1)',
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      }}>
-        <span style={{
-          fontSize: 13, fontWeight: 600, color: '#4f8ef7',
-          display: 'flex', alignItems: 'center', gap: 6,
-        }}>
-          {activeRoom ? `🏠 ${activeRoom.name}` : '💬 Nearby Chat'}
-          <span style={{
-            width: 7, height: 7, borderRadius: '50%',
-            background: '#00d4aa', boxShadow: '0 0 6px #00d4aa',
-          }} />
-        </span>
-        <button
-          onClick={onClose}
-          style={{
-            background: 'none', border: 'none', color: '#4a6080',
-            cursor: 'pointer', fontSize: 18, lineHeight: 1, padding: '0 4px',
-          }}
-        >×</button>
+      <div style={{ padding: '11px 14px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+          <div style={{ color: '#64748b' }}><Icon.MessageSquare /></div>
+          <span style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8' }}>{activeRoom ? activeRoom.name : 'Nearby'}</span>
+          <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#22c55e', marginLeft: 2 }} />
+        </div>
+        <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4 }}
+          onMouseEnter={e => e.currentTarget.style.color = '#94a3b8'}
+          onMouseLeave={e => e.currentTarget.style.color = '#475569'}>
+          <Icon.X />
+        </button>
       </div>
-
-      {/* Messages */}
-      <div style={{
-        flex: 1, overflowY: 'auto', padding: '10px 12px',
-        display: 'flex', flexDirection: 'column', gap: 6,
-        minHeight: 120, maxHeight: 260,
-      }}>
+      <div style={{ overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 5, minHeight: 120, maxHeight: 240 }}>
         {messages.length === 0 && (
-          <p style={{ color: '#4a6080', fontSize: 12, textAlign: 'center', marginTop: 24 }}>
-            {activeRoom ? 'Say something in the room!' : 'No messages yet. Move closer to someone!'}
+          <p style={{ color: '#334155', fontSize: 12, textAlign: 'center', marginTop: 28, lineHeight: 1.6 }}>
+            {activeRoom ? 'Start the conversation.' : 'Get close to someone to chat.'}
           </p>
         )}
         {messages.map((m, i) => {
           const isOwn = m.senderId === myId;
           return (
-            <div key={i} style={{
-              alignSelf: isOwn ? 'flex-end' : 'flex-start',
-              maxWidth: '88%',
-            }}>
-              {!isOwn && (
-                <div style={{ fontSize: 10, fontWeight: 700, color: '#9b6dff', marginBottom: 2 }}>
-                  {m.senderName}
-                </div>
-              )}
+            <div key={i} style={{ alignSelf: isOwn ? 'flex-end' : 'flex-start', maxWidth: '85%' }}>
+              {!isOwn && <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginBottom: 2, paddingLeft: 2 }}>{m.senderName}</div>}
               <div style={{
-                padding: '7px 11px', borderRadius: 10, fontSize: 12, lineHeight: 1.5,
-                background: isOwn ? 'rgba(79,142,247,0.2)' : 'rgba(155,109,255,0.15)',
-                border: `1px solid ${isOwn ? 'rgba(79,142,247,0.3)' : 'rgba(155,109,255,0.25)'}`,
-                color: '#c8d8f0', wordBreak: 'break-word',
-              }}>
-                {m.text}
-              </div>
+                padding: '6px 10px',
+                borderRadius: isOwn ? '10px 10px 2px 10px' : '10px 10px 10px 2px',
+                fontSize: 12.5, lineHeight: 1.5,
+                background: isOwn ? 'rgba(79,142,247,0.18)' : 'rgba(255,255,255,0.05)',
+                border: `1px solid ${isOwn ? 'rgba(79,142,247,0.25)' : 'rgba(255,255,255,0.07)'}`,
+                color: '#cbd5e1', wordBreak: 'break-word',
+              }}>{m.text}</div>
             </div>
           );
         })}
         <div ref={bottomRef} />
       </div>
-
-      {/* Input */}
-      <div style={{
-        display: 'flex', gap: 6, padding: '10px 12px',
-        borderTop: '1px solid rgba(99,179,237,0.1)',
-      }}>
-        <input
-          value={text}
-          onChange={e => setText(e.target.value)}
+      <div style={{ display: 'flex', gap: 6, padding: '9px 12px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+        <input value={text} onChange={e => setText(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), send())}
-          placeholder="Type a message…"
+          placeholder="Message…"
           style={{
-            flex: 1, background: 'rgba(255,255,255,0.05)',
-            border: '1px solid rgba(99,179,237,0.2)',
-            borderRadius: 8, color: '#fff',
-            fontFamily: "'Inter', sans-serif", fontSize: 13,
-            padding: '8px 12px', outline: 'none',
+            flex: 1, background: 'rgba(255,255,255,0.04)',
+            border: '1px solid rgba(255,255,255,0.08)', borderRadius: 7,
+            color: '#e2e8f0', fontFamily: "'Inter', sans-serif",
+            fontSize: 12.5, padding: '7px 11px', outline: 'none',
           }}
-          onFocus={e => e.target.style.borderColor = '#4f8ef7'}
-          onBlur={e => e.target.style.borderColor = 'rgba(99,179,237,0.2)'}
+          onFocus={e => e.target.style.borderColor = 'rgba(79,142,247,0.5)'}
+          onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'}
         />
-        <button
-          onClick={send}
-          style={{
-            background: 'linear-gradient(135deg, #4f8ef7, #9b6dff)',
-            border: 'none', borderRadius: 8, color: '#fff',
-            fontSize: 16, padding: '8px 12px', cursor: 'pointer',
-          }}
-        >➤</button>
+        <button onClick={send} style={{ background: '#4f8ef7', border: 'none', borderRadius: 7, color: '#fff', padding: '7px 11px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+          onMouseEnter={e => e.currentTarget.style.background = '#3b7ae3'}
+          onMouseLeave={e => e.currentTarget.style.background = '#4f8ef7'}>
+          <Icon.Send />
+        </button>
       </div>
     </div>
   );
 }
 
 // ── Create Room Modal ───────────────────────────────────────────
-function CreateRoomModal({ pendingLng, pendingLat, onConfirm, onCancel }) {
+function CreateRoomModal({ onConfirm, onCancel }) {
   const [name, setName] = useState('');
-
   return (
-    <div style={{
-      position: 'fixed', inset: 0,
-      background: 'rgba(0,0,0,0.65)',
-      backdropFilter: 'blur(6px)',
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      zIndex: 100, animation: 'fadeIn 0.2s ease',
-      fontFamily: "'Inter', sans-serif",
-    }}>
-      <div style={{
-        background: '#0d1526',
-        border: '1px solid rgba(99,179,237,0.18)',
-        borderRadius: 24, padding: '36px 32px',
-        width: 380, maxWidth: '90vw',
-        boxShadow: '0 24px 80px rgba(0,0,0,0.7)',
-        animation: 'fadeInUp 0.3s ease',
-      }}>
-        <div style={{
-          width: 52, height: 52, borderRadius: 14, margin: '0 auto 20px',
-          background: 'rgba(155,109,255,0.15)',
-          border: '1px solid rgba(155,109,255,0.4)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 24,
-        }}>🏠</div>
-        <h2 style={{
-          fontFamily: "'Space Grotesk', sans-serif",
-          fontSize: 20, fontWeight: 700, color: '#fff',
-          textAlign: 'center', marginBottom: 6,
-        }}>Create a Room</h2>
-        <p style={{
-          fontSize: 13, color: '#7a93b8', textAlign: 'center', marginBottom: 24, lineHeight: 1.6,
-        }}>
-          Name your room. Anyone within range on campus will see it glowing on the map.
-        </p>
-        <input
-          type="text"
-          value={name}
-          onChange={e => setName(e.target.value)}
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(8px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, animation: 'fadeIn 0.2s ease', fontFamily: "'Inter', sans-serif" }}>
+      <div style={{ background: '#0c1221', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 18, padding: '32px 28px', width: 360, maxWidth: '90vw', boxShadow: '0 20px 60px rgba(0,0,0,0.6)', animation: 'fadeInUp 0.25s ease' }}>
+        <div style={{ width: 44, height: 44, borderRadius: 12, margin: '0 auto 18px', background: 'rgba(139,92,246,0.12)', border: '1px solid rgba(139,92,246,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#a78bfa' }}>
+          <Icon.Home />
+        </div>
+        <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 18, fontWeight: 700, color: '#f1f5f9', textAlign: 'center', marginBottom: 6 }}>Create Room</h2>
+        <p style={{ fontSize: 13, color: '#64748b', textAlign: 'center', marginBottom: 22, lineHeight: 1.65 }}>Name your room. Others nearby will see it on the map.</p>
+        <input type="text" value={name} onChange={e => setName(e.target.value)}
           onKeyDown={e => e.key === 'Enter' && name.trim() && onConfirm(name.trim())}
-          placeholder="e.g. Study Group, Chill Zone…"
-          maxLength={30}
-          autoFocus
-          style={{
-            width: '100%', boxSizing: 'border-box',
-            background: 'rgba(255,255,255,0.05)',
-            border: '1px solid rgba(99,179,237,0.2)', borderRadius: 12,
-            color: '#fff', fontFamily: "'Inter', sans-serif",
-            fontSize: 15, padding: '13px 16px', outline: 'none',
-            marginBottom: 16, transition: 'border-color 0.2s',
-          }}
-          onFocus={e => e.target.style.borderColor = '#9b6dff'}
-          onBlur={e => e.target.style.borderColor = 'rgba(99,179,237,0.2)'}
+          placeholder="e.g. Study Group, Rooftop Hangout…" maxLength={30} autoFocus
+          style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 9, color: '#f1f5f9', fontFamily: "'Inter', sans-serif", fontSize: 14, padding: '11px 14px', outline: 'none', marginBottom: 14 }}
+          onFocus={e => e.target.style.borderColor = 'rgba(139,92,246,0.6)'}
+          onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.1)'}
         />
-        <div style={{ display: 'flex', gap: 10 }}>
-          <button
-            onClick={onCancel}
-            style={{
-              flex: 1, padding: '12px', background: 'transparent',
-              border: '1px solid rgba(99,179,237,0.25)', borderRadius: 12,
-              color: '#7a93b8', fontFamily: "'Inter', sans-serif",
-              fontWeight: 600, cursor: 'pointer', transition: 'all 0.2s',
-              fontSize: 14,
-            }}
-            onMouseEnter={e => e.currentTarget.style.borderColor = '#4f8ef7'}
-            onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(99,179,237,0.25)'}
-          >Cancel</button>
-          <button
-            onClick={() => name.trim() && onConfirm(name.trim())}
-            style={{
-              flex: 2, padding: '12px',
-              background: 'linear-gradient(135deg, #9b6dff, #4f8ef7)',
-              border: 'none', borderRadius: 12,
-              color: '#fff', fontFamily: "'Inter', sans-serif",
-              fontWeight: 700, cursor: 'pointer', fontSize: 14,
-              boxShadow: '0 0 20px rgba(155,109,255,0.4)',
-            }}
-          >🏠 Create Room</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={onCancel} style={{ flex: 1, padding: '11px', background: 'transparent', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 9, color: '#64748b', fontFamily: "'Inter', sans-serif", fontWeight: 500, cursor: 'pointer', fontSize: 13 }}
+            onMouseEnter={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.2)'; e.currentTarget.style.color = '#94a3b8'; }}
+            onMouseLeave={e => { e.currentTarget.style.borderColor = 'rgba(255,255,255,0.1)'; e.currentTarget.style.color = '#64748b'; }}>Cancel</button>
+          <button onClick={() => name.trim() && onConfirm(name.trim())} style={{ flex: 2, padding: '11px', background: '#7c3aed', border: 'none', borderRadius: 9, color: '#fff', fontFamily: "'Inter', sans-serif", fontWeight: 600, cursor: 'pointer', fontSize: 13 }}
+            onMouseEnter={e => e.currentTarget.style.background = '#6d28d9'}
+            onMouseLeave={e => e.currentTarget.style.background = '#7c3aed'}>
+            Create Room
+          </button>
         </div>
       </div>
     </div>
   );
 }
 
+// ── D-Pad Button ────────────────────────────────────────────────
+function DPadBtn({ icon, label, handlers }) {
+  const [pressed, setPressed] = useState(false);
+  return (
+    <button
+      aria-label={label}
+      onPointerDown={e => { setPressed(true); handlers.onPointerDown(e); }}
+      onPointerUp={() => { setPressed(false); handlers.onPointerUp(); }}
+      onPointerLeave={() => { setPressed(false); handlers.onPointerLeave(); }}
+      onPointerCancel={() => { setPressed(false); handlers.onPointerCancel(); }}
+      style={{
+        width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: pressed ? 'rgba(79,142,247,0.2)' : 'rgba(10,14,26,0.8)',
+        backdropFilter: 'blur(10px)',
+        border: `1px solid ${pressed ? 'rgba(79,142,247,0.5)' : 'rgba(255,255,255,0.1)'}`,
+        borderRadius: 10, color: pressed ? '#93c5fd' : '#94a3b8',
+        cursor: 'pointer', transition: 'all 0.1s ease',
+        transform: pressed ? 'scale(0.93)' : 'scale(1)',
+        boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+      }}
+    >{icon}</button>
+  );
+}
+
+// ── Voice mic push-to-talk button ───────────────────────────────
+function MicButton({ onStart, onStop, talking, permitted }) {
+  return (
+    <button
+      onPointerDown={e => { e.preventDefault(); onStart(); }}
+      onPointerUp={onStop}
+      onPointerLeave={onStop}
+      onPointerCancel={onStop}
+      title={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
+      style={{
+        width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
+        background: talking
+          ? 'rgba(239,68,68,0.25)'
+          : 'rgba(10,14,26,0.85)',
+        backdropFilter: 'blur(10px)',
+        border: `1px solid ${talking ? 'rgba(239,68,68,0.7)' : 'rgba(255,255,255,0.12)'}`,
+        borderRadius: 10,
+        color: talking ? '#fca5a5' : '#94a3b8',
+        cursor: 'pointer', transition: 'all 0.12s ease',
+        boxShadow: talking ? '0 0 14px rgba(239,68,68,0.35)' : '0 2px 8px rgba(0,0,0,0.35)',
+        animation: talking ? 'pulse-ring 1.5s ease-out infinite' : 'none',
+        position: 'relative',
+      }}
+    >
+      {talking ? <Icon.Mic /> : <Icon.MicOff />}
+      {talking && (
+        <span style={{
+          position: 'absolute', inset: -4, borderRadius: 14,
+          border: '2px solid rgba(239,68,68,0.4)',
+          animation: 'pulse-ring 1.2s ease-out infinite',
+        }} />
+      )}
+    </button>
+  );
+}
+
 // ── Main Map Component ──────────────────────────────────────────
 export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
-  const [players, setPlayers]         = useState({});
-  const [myPos, setMyPos]             = useState(LPU_CENTER);
-  const [isMoving, setIsMoving]       = useState(false);
-  const [viewMode, setViewMode]       = useState('map');
+  const [players, setPlayers]             = useState({});
+  const [myPos, setMyPos]                 = useState(LPU_CENTER);
+  const [isMoving, setIsMoving]           = useState(false);
+  const [viewMode, setViewMode]           = useState('map');
   const [avatarBearing, setAvatarBearing] = useState(0);
 
-  // Rooms
-  const [rooms, setRooms]             = useState({});
-  const [placingRoom, setPlacingRoom] = useState(false); // click-to-place mode
-  const [pendingRoomPos, setPendingRoomPos] = useState(null); // {lat,lng} from click
-  const [activeRoom, setActiveRoom]   = useState(null); // room user joined
+  // ── Rooms ─────────────────────────────────────────────────────
+  const [rooms, setRooms]                 = useState({});
+  const [placingRoom, setPlacingRoom]     = useState(false);
+  const [pendingRoomPos, setPendingRoomPos] = useState(null);
+  const [activeRoom, setActiveRoom]       = useState(null);
 
-  // Chat
-  const [chatMessages, setChatMessages] = useState([]);
-  const [showChat, setShowChat]         = useState(false);
-  const [hasNearby, setHasNearby]       = useState(false);
+  // ── Chat ──────────────────────────────────────────────────────
+  const [chatMessages, setChatMessages]   = useState([]);
+  const [showChat, setShowChat]           = useState(false);
+  const [hasNearby, setHasNearby]         = useState(false);
+
+  // ── Voice ─────────────────────────────────────────────────────
+  const [voiceTalking, setVoiceTalking]   = useState(false);
+  const [voicePermit, setVoicePermit]     = useState(false);
+  const mediaRecRef                       = useRef(null);
+  const voiceChunks                       = useRef([]);
 
   const pressedKeysRef = useRef(new Set());
   const myPosRef       = useRef(LPU_CENTER);
@@ -392,63 +364,72 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   const bearingRef     = useRef(0);
   const mapRef         = useRef(null);
 
-  // Keep ref in sync
   useEffect(() => { myPosRef.current = myPos; }, [myPos]);
   useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
 
-  // ── Camera switch ─────────────────────────────────────────────
+  // ── Camera mode switch ────────────────────────────────────────
   useEffect(() => {
-    if (viewMode === 'character' && mapRef.current) {
-      mapRef.current.getMap().flyTo({
+    if (!mapRef.current) return;
+    const map = mapRef.current.getMap();
+    if (viewMode === 'character') {
+      map.flyTo({
         center: [myPosRef.current.lng, myPosRef.current.lat],
-        zoom: 19.5, pitch: 75, duration: 1000,
+        zoom: 20, pitch: 80, bearing: -15, duration: 900,
       });
-    } else if (viewMode === 'map' && mapRef.current) {
-      mapRef.current.getMap().flyTo({ zoom: 16, pitch: 60, duration: 1000 });
+    } else {
+      // ⚠️ pitch must stay ≤ ~50° when maxBounds is set — at higher pitch the
+      // horizon extends outside bounds, causing Mapbox to force-zoom-out each
+      // frame, which compounds on every toggle until the map is unusable.
+      map.flyTo({
+        center: [myPosRef.current.lng, myPosRef.current.lat],
+        zoom: 17, pitch: 45, bearing: -15, duration: 900,
+      });
     }
   }, [viewMode]);
 
-  // ── Socket listeners ──────────────────────────────────────────
+  // ── Socket ───────────────────────────────────────────────────
   useEffect(() => {
     socket.emit('join', { lat: LPU_CENTER.lat, lng: LPU_CENTER.lng, name: username });
-
     socket.on('stateUpdate', setPlayers);
     socket.on('roomsUpdate', setRooms);
     socket.on('chatMessage', (msg) => {
       setChatMessages(prev => [...prev.slice(-99), msg]);
-      setShowChat(true); // auto-open on new message
+      setShowChat(true);
     });
-
+    // Voice: receive and auto-play
+    socket.on('voiceMessage', ({ audioData }) => {
+      try {
+        const audio = new Audio(audioData);
+        audio.play().catch(() => {});
+      } catch (_) {}
+    });
     return () => {
       socket.off('stateUpdate', setPlayers);
       socket.off('roomsUpdate', setRooms);
       socket.off('chatMessage');
+      socket.off('voiceMessage');
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Proximity check (run every pos change) ────────────────────
+  // ── Proximity check ───────────────────────────────────────────
   useEffect(() => {
     const pos = myPosRef.current;
-    // Check if any other player is nearby
     const near = Object.entries(players).some(([id, p]) => {
       if (id === socket.id) return false;
       return haversine(pos.lat, pos.lng, p.lat, p.lng) <= CHAT_RADIUS_M;
     });
     setHasNearby(near);
-
-    // Check if inside a room
     const inRoom = Object.values(rooms).find(r =>
       haversine(pos.lat, pos.lng, r.lat, r.lng) <= ROOM_JOIN_M
     );
     if (inRoom && (!activeRoom || activeRoom.id !== inRoom.id)) {
-      setActiveRoom(inRoom);
-      setShowChat(true);
+      setActiveRoom(inRoom); setShowChat(true);
     } else if (!inRoom && activeRoom) {
       setActiveRoom(null);
     }
   }, [myPos, players, rooms]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Movement ──────────────────────────────────────────────────
+  // ── Movement loop ─────────────────────────────────────────────
   const moveTo = useCallback((nextPos) => {
     myPosRef.current = nextPos;
     setMyPos(nextPos);
@@ -468,9 +449,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
       e.preventDefault();
       pressedKeysRef.current.add(key);
     };
-    const handleKeyUp = (e) => {
-      pressedKeysRef.current.delete(e.key.toLowerCase());
-    };
+    const handleKeyUp = (e) => { pressedKeysRef.current.delete(e.key.toLowerCase()); };
 
     let rafId = 0;
     const tick = () => {
@@ -481,11 +460,10 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         if (keys.has('s') || keys.has('arrowdown'))  dLat -= MOVE_STEP;
         if (keys.has('a') || keys.has('arrowleft'))  dLng -= MOVE_STEP;
         if (keys.has('d') || keys.has('arrowright')) dLng += MOVE_STEP;
-
         const moving = dLat !== 0 || dLng !== 0;
         if (moving !== isMovingRef.current) { isMovingRef.current = moving; setIsMoving(moving); }
         if (moving) {
-          let tb = Math.atan2(dLng, dLat) * (180 / Math.PI);
+          const tb = Math.atan2(dLng, dLat) * (180 / Math.PI);
           if (tb !== bearingRef.current) { bearingRef.current = tb; setAvatarBearing(tb); }
           moveBy(dLat, dLng);
         }
@@ -509,15 +487,16 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
           const rad = bearingRef.current * (Math.PI / 180);
           moveBy(Math.cos(rad) * fwd * MOVE_STEP, Math.sin(rad) * fwd * MOVE_STEP);
         }
+        // Always follow character in character mode
         if (mapRef.current) {
           const map = mapRef.current.getMap();
-          let cb = map.getBearing();
+          const cb = map.getBearing();
           let diff = bearingRef.current - cb;
           while (diff < -180) diff += 360;
           while (diff >  180) diff -= 360;
           map.jumpTo({
             center: [myPosRef.current.lng, myPosRef.current.lat],
-            bearing: cb + diff * 0.1,
+            bearing: cb + diff * 0.12,
           });
         }
       }
@@ -536,14 +515,49 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     };
   }, [moveBy]);
 
-  // ── Render players (including self) ──────────────────────────
-  const renderedPlayers = useMemo(() => {
-    const merged = { ...players };
-    if (socket.id) merged[socket.id] = { ...myPos, name: username };
-    return merged;
-  }, [players, myPos, username]);
+  // ── Voice chat ────────────────────────────────────────────────
+  const startVoice = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      setVoicePermit(true);
+      // Use available mimeType
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      voiceChunks.current = [];
+      mr.addEventListener('dataavailable', e => {
+        if (e.data && e.data.size > 0) voiceChunks.current.push(e.data);
+      });
+      mr.addEventListener('stop', () => {
+        const blob = new Blob(voiceChunks.current, { type: mimeType || 'audio/webm' });
+        voiceChunks.current = [];
+        stream.getTracks().forEach(t => t.stop());
+        const reader = new FileReader();
+        reader.onloadend = () => socket.emit('voiceMessage', { audioData: reader.result });
+        reader.readAsDataURL(blob);
+      });
+      mr.start();
+      mediaRecRef.current = mr;
+      setVoiceTalking(true);
+    } catch (err) {
+      console.warn('Mic access denied:', err);
+    }
+  }, []);
 
-  // ── Map click (room placement) ────────────────────────────────
+  const stopVoice = useCallback(() => {
+    if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
+      mediaRecRef.current.stop();
+      mediaRecRef.current = null;
+    }
+    setVoiceTalking(false);
+  }, []);
+
+  // ── Remote players (own player rendered separately) ───────────
+  const remotePlayers = useMemo(() => {
+    return Object.entries(players).filter(([id]) => id !== socket.id);
+  }, [players]);
+
   const handleMapClick = useCallback((e) => {
     if (!placingRoom) return;
     setPendingRoomPos({ lat: e.lngLat.lat, lng: e.lngLat.lng });
@@ -559,20 +573,20 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     socket.emit('chatMessage', { text, roomId: activeRoom?.id || null });
   };
 
-  // ── Touch controls ─────────────────────────────────────────────
-  const getControlHandlers = useCallback((key) => ({
+  const getCtrlHandlers = useCallback((key) => ({
     onPointerDown: (e) => { e.preventDefault(); pressedKeysRef.current.add(key); },
-    onPointerUp:     () => pressedKeysRef.current.delete(key),
-    onPointerLeave:  () => pressedKeysRef.current.delete(key),
+    onPointerUp:   () => pressedKeysRef.current.delete(key),
+    onPointerLeave: () => pressedKeysRef.current.delete(key),
     onPointerCancel: () => pressedKeysRef.current.delete(key),
   }), []);
 
   const chatFilteredMessages = useMemo(() => {
-    if (activeRoom) {
-      return chatMessages.filter(m => m.roomId === activeRoom.id || !m.roomId);
-    }
+    if (activeRoom) return chatMessages.filter(m => m.roomId === activeRoom.id || !m.roomId);
     return chatMessages.filter(m => !m.roomId);
   }, [chatMessages, activeRoom]);
+
+  const onlineCount = Object.keys(players).length + 1;
+  const roomCount   = Object.keys(rooms).length;
 
   return (
     <div style={{ position: 'absolute', inset: 0, width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -580,265 +594,202 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         ref={mapRef}
         mapboxAccessToken={MAPBOX_TOKEN}
         initialViewState={{
-          latitude:  LPU_CENTER.lat,
-          longitude: LPU_CENTER.lng,
-          zoom: 19, pitch: 75, bearing: -20,
+          latitude: LPU_CENTER.lat, longitude: LPU_CENTER.lng,
+          zoom: 20, pitch: 80, bearing: -15,
         }}
         maxBounds={LPU_BOUNDS}
         style={{ width: '100%', height: '100%' }}
-        mapStyle="mapbox://styles/mapbox/dark-v11"
+        mapStyle="mapbox://styles/mapbox/outdoors-v12"
         antialias={true}
         cursor={placingRoom ? 'crosshair' : 'default'}
         onClick={handleMapClick}
+
       >
         <NavigationControl position="top-right" showCompass showZoom />
         <FullscreenControl position="top-right" />
         <ScaleControl position="bottom-right" />
 
-        <Layer {...buildingLayer} />
 
-        {/* ── Player Avatars (Three.js) ── */}
-        {Object.entries(renderedPlayers).map(([id, p]) => {
-          const isMe = id === socket.id;
-          return (
-            <Canvas key={id} latitude={p.lat} longitude={p.lng}>
-              <ambientLight intensity={0.6} />
-              <directionalLight position={[5, 10, 5]} intensity={0.8} />
-              <Avatar
-                isMe={isMe}
-                isMoving={isMe ? isMoving : false}
-                bearing={isMe ? avatarBearing : 0}
-                name={p.name || ''}
-              />
-            </Canvas>
-          );
-        })}
 
-        {/* ── Player Name Tags (HTML Markers, map view) ── */}
-        {Object.entries(renderedPlayers).map(([id, p]) => (
-          p.name ? (
-            <PlayerNameMarker
-              key={`name-${id}`}
-              pos={p} name={p.name} isMe={id === socket.id}
-            />
-          ) : null
+        {/* 3D building extrusions */}
+        <Layer {...{
+          id: '3d-buildings',
+          source: 'composite',
+          'source-layer': 'building',
+          filter: ['==', 'extrude', 'true'],
+          type: 'fill-extrusion',
+          minzoom: 14,
+          paint: {
+            'fill-extrusion-color': [
+              'interpolate', ['linear'], ['get', 'height'],
+              0,   '#c8b89a', 20, '#b8a88a', 50, '#a09070', 100, '#907860',
+            ],
+            'fill-extrusion-height':  ['get', 'height'],
+            'fill-extrusion-base':    ['get', 'min_height'],
+            'fill-extrusion-opacity': 0.85,
+            'fill-extrusion-ambient-occlusion-intensity': 0.4,
+            'fill-extrusion-ambient-occlusion-radius':    3,
+          },
+        }} />
+
+        {/* ── LOCAL PLAYER ── */}
+        <Canvas latitude={myPos.lat} longitude={myPos.lng}>
+          <ambientLight intensity={0.9} />
+          <directionalLight position={[5, 12, 5]} intensity={1.0} />
+          <Avatar isMe={true} isMoving={isMoving} bearing={avatarBearing} name={username} />
+        </Canvas>
+
+        {/* ── REMOTE PLAYERS ── */}
+        {remotePlayers.map(([id, p]) => (
+          <Canvas key={id} latitude={p.lat} longitude={p.lng}>
+            <ambientLight intensity={0.9} />
+            <directionalLight position={[5, 12, 5]} intensity={1.0} />
+            <Avatar isMe={false} isMoving={false} bearing={0} name={p.name || ''} />
+          </Canvas>
         ))}
 
-        {/* ── Room Markers ── */}
-        {Object.values(rooms).map(room => {
-          const dist = haversine(myPos.lat, myPos.lng, room.lat, room.lng);
-          const isNearby = dist <= ROOM_JOIN_M;
-          return (
-            <RoomMarker
-              key={room.id}
-              room={room}
-              isNearby={isNearby}
-              myId={socket.id}
-              onClick={() => { setActiveRoom(room); setShowChat(true); }}
-            />
-          );
-        })}
+        {/* Name tags (HTML Markers) */}
+        <PlayerNameMarker pos={myPos} name={username} isMe={true} />
+        {remotePlayers.map(([id, p]) =>
+          p.name ? <PlayerNameMarker key={`nt-${id}`} pos={p} name={p.name} isMe={false} /> : null
+        )}
 
-        {/* Pending room pin preview */}
+        {/* Room markers */}
+        {Object.values(rooms).map(room => (
+          <RoomMarker key={room.id} room={room}
+            isNearby={haversine(myPos.lat, myPos.lng, room.lat, room.lng) <= ROOM_JOIN_M}
+            onClick={() => { setActiveRoom(room); setShowChat(true); }}
+          />
+        ))}
+
+        {/* Pending room pin */}
         {pendingRoomPos && (
           <Marker latitude={pendingRoomPos.lat} longitude={pendingRoomPos.lng} anchor="bottom">
-            <div style={{ fontSize: 28, filter: 'drop-shadow(0 0 8px #9b6dff)' }}>📍</div>
+            <div style={{ width: 20, height: 20, borderRadius: '50% 50% 50% 0', transform: 'rotate(-45deg)', background: '#7c3aed', border: '2px solid #fff', boxShadow: '0 2px 8px rgba(0,0,0,0.4)' }} />
           </Marker>
         )}
       </MapboxGL>
 
-      {/* ── HUD: Logo & controls ── */}
+      {/* ── HUD: Top-Left ── */}
       <div style={{
-        position: 'absolute', top: 16, left: 16,
-        background: 'rgba(8,11,20,0.88)',
-        backdropFilter: 'blur(16px)',
-        border: '1px solid rgba(99,179,237,0.15)',
-        borderRadius: 18, padding: '14px 18px',
-        boxShadow: '0 8px 32px rgba(0,0,0,0.5)',
+        position: 'absolute', top: 14, left: 14,
+        background: 'rgba(10,14,26,0.9)', backdropFilter: 'blur(14px)',
+        border: '1px solid rgba(255,255,255,0.08)',
+        borderRadius: 12, padding: '12px 16px',
+        boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
         pointerEvents: 'none', zIndex: 20,
-        fontFamily: "'Inter', sans-serif",
+        fontFamily: "'Inter', sans-serif", minWidth: 190,
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-          <div style={{
-            width: 28, height: 28, borderRadius: 8,
-            background: 'linear-gradient(135deg, #4f8ef7, #9b6dff)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: 14,
-          }}>🌍</div>
-          <span style={{
-            fontFamily: "'Space Grotesk', sans-serif",
-            fontSize: 15, fontWeight: 700,
-            background: 'linear-gradient(90deg, #4f8ef7, #9b6dff)',
-            WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent',
-          }}>LPU Metaverse</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 8 }}>
+          <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(79,142,247,0.15)', border: '1px solid rgba(79,142,247,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4f8ef7' }}>
+            <Icon.Globe />
+          </div>
+          <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 14, fontWeight: 700, color: '#f1f5f9', letterSpacing: '-0.01em' }}>LPU Metaverse</span>
         </div>
-        <div style={{ fontSize: 10, color: '#4a6080', letterSpacing: '0.3px' }}>
-          {avatarEmoji} {username} &nbsp;·&nbsp; WASD / Arrow Keys to move
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
+          <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#22c55e', flexShrink: 0 }} />
+          <span style={{ fontSize: 11.5, fontWeight: 500, color: '#94a3b8' }}>{username}</span>
         </div>
         {hasNearby && (
-          <div style={{
-            marginTop: 6, fontSize: 10, color: '#00d4aa',
-            display: 'flex', alignItems: 'center', gap: 4,
-          }}>
-            <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#00d4aa', boxShadow: '0 0 4px #00d4aa', display: 'inline-block' }} />
-            Players nearby — chat available
+          <div style={{ marginTop: 6, fontSize: 10.5, color: '#22c55e', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Icon.Users />Players nearby
           </div>
         )}
         {activeRoom && (
-          <div style={{
-            marginTop: 6, fontSize: 10, color: '#9b6dff',
-            display: 'flex', alignItems: 'center', gap: 4,
-          }}>
-            <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#9b6dff', boxShadow: '0 0 4px #9b6dff', display: 'inline-block' }} />
-            In room: {activeRoom.name}
+          <div style={{ marginTop: 5, fontSize: 10.5, color: '#a78bfa', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Icon.Home />{activeRoom.name}
           </div>
         )}
+        {voiceTalking && (
+          <div style={{ marginTop: 6, fontSize: 10.5, color: '#f87171', display: 'flex', alignItems: 'center', gap: 5 }}>
+            <Icon.Mic />Transmitting voice…
+          </div>
+        )}
+        <div style={{ marginTop: 8, fontSize: 10, color: '#334155' }}>WASD · Arrow Keys · {viewMode === 'character' ? 'A/D to rotate' : ''}</div>
       </div>
 
-      {/* ── Top-Right Toolbar ── */}
-      <div style={{
-        position: 'absolute', top: 16, right: 16,
-        display: 'flex', flexDirection: 'column', gap: 8, zIndex: 20,
-        marginRight: 44, // offset for Mapbox controls
-      }}>
-        {/* View toggle */}
-        <button
+      {/* ── Toolbar: Top-Right ── */}
+      <div style={{ position: 'absolute', top: 14, right: 56, display: 'flex', flexDirection: 'column', gap: 6, zIndex: 20 }}>
+        <ToolbarBtn
+          icon={viewMode === 'map' ? <Icon.Camera /> : <Icon.Map />}
+          label={viewMode === 'map' ? 'Character View' : 'Map View'}
           onClick={() => setViewMode(m => m === 'map' ? 'character' : 'map')}
-          style={{
-            padding: '10px 16px',
-            background: 'rgba(8,11,20,0.88)',
-            backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(99,179,237,0.2)',
-            borderRadius: 12, color: '#c8d8f0',
-            fontFamily: "'Inter', sans-serif",
-            fontWeight: 600, fontSize: 12, cursor: 'pointer',
-            transition: 'all 0.2s', whiteSpace: 'nowrap',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
-          }}
-          onMouseEnter={e => e.currentTarget.style.borderColor = '#4f8ef7'}
-          onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(99,179,237,0.2)'}
-        >
-          {viewMode === 'map' ? '📷 Character View' : '🗺️ Map View'}
-        </button>
-
-        {/* Create room */}
-        <button
-          onClick={() => { setPlacingRoom(true); }}
-          style={{
-            padding: '10px 16px',
-            background: placingRoom ? 'rgba(155,109,255,0.2)' : 'rgba(8,11,20,0.88)',
-            backdropFilter: 'blur(16px)',
-            border: `1px solid ${placingRoom ? 'rgba(155,109,255,0.7)' : 'rgba(99,179,237,0.2)'}`,
-            borderRadius: 12, color: placingRoom ? '#c8a8ff' : '#c8d8f0',
-            fontFamily: "'Inter', sans-serif",
-            fontWeight: 600, fontSize: 12, cursor: 'pointer',
-            transition: 'all 0.2s', whiteSpace: 'nowrap',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
-          }}
-          onMouseEnter={e => e.currentTarget.style.borderColor = '#9b6dff'}
-          onMouseLeave={e => e.currentTarget.style.borderColor = placingRoom ? 'rgba(155,109,255,0.7)' : 'rgba(99,179,237,0.2)'}
-        >
-          {placingRoom ? '📍 Click Map to Place' : '🏠 Create Room'}
-        </button>
-
-        {/* Chat toggle */}
-        <button
+          active={viewMode === 'character'} accentColor="#4f8ef7"
+        />
+        <ToolbarBtn
+          icon={placingRoom ? <Icon.MapPin /> : <Icon.Plus />}
+          label={placingRoom ? 'Click to place…' : 'Create Room'}
+          onClick={() => setPlacingRoom(true)}
+          active={placingRoom} accentColor="#7c3aed"
+        />
+        <ToolbarBtn
+          icon={<Icon.MessageSquare />} label="Chat"
           onClick={() => setShowChat(c => !c)}
-          style={{
-            padding: '10px 16px',
-            background: showChat ? 'rgba(79,142,247,0.15)' : 'rgba(8,11,20,0.88)',
-            backdropFilter: 'blur(16px)',
-            border: `1px solid ${showChat ? 'rgba(79,142,247,0.6)' : 'rgba(99,179,237,0.2)'}`,
-            borderRadius: 12, color: showChat ? '#7db5ff' : '#c8d8f0',
-            fontFamily: "'Inter', sans-serif",
-            fontWeight: 600, fontSize: 12, cursor: 'pointer',
-            transition: 'all 0.2s', whiteSpace: 'nowrap',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
-            position: 'relative',
-          }}
-        >
-          💬 Chat
-          {chatFilteredMessages.length > 0 && !showChat && (
-            <span style={{
-              position: 'absolute', top: -4, right: -4,
-              width: 16, height: 16, borderRadius: '50%',
-              background: '#4f8ef7', color: '#fff',
-              fontSize: 9, fontWeight: 700,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-            }}>•</span>
-          )}
-        </button>
+          active={showChat} accentColor="#4f8ef7"
+        />
       </div>
 
-      {/* ── Placing room hint ── */}
+      {/* Placement hint */}
       {placingRoom && (
         <div style={{
-          position: 'absolute', top: '50%', left: '50%',
-          transform: 'translate(-50%, -50%)',
-          background: 'rgba(8,11,20,0.92)',
-          backdropFilter: 'blur(12px)',
-          border: '1px solid rgba(155,109,255,0.4)',
-          borderRadius: 14, padding: '14px 24px',
-          color: '#c8a8ff', fontSize: 14, fontWeight: 600,
-          fontFamily: "'Inter', sans-serif",
-          boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
-          pointerEvents: 'none', zIndex: 30,
-          animation: 'fadeIn 0.2s ease',
+          position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+          background: 'rgba(10,14,26,0.95)', backdropFilter: 'blur(16px)',
+          border: '1px solid rgba(139,92,246,0.35)', borderRadius: 10, padding: '12px 22px',
+          color: '#a78bfa', fontSize: 13, fontWeight: 500,
+          fontFamily: "'Inter', sans-serif", boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+          pointerEvents: 'none', zIndex: 30, animation: 'fadeIn 0.2s ease',
+          display: 'flex', alignItems: 'center', gap: 8,
         }}>
-          📍 Click anywhere on the map to place your room
+          <Icon.MapPin /> Click anywhere on the map to place your room
         </div>
       )}
 
-      {/* ── Chat Panel ── */}
       {showChat && (
-        <ChatPanel
-          messages={chatFilteredMessages}
-          myId={socket.id}
-          activeRoom={activeRoom}
-          onSend={handleSendChat}
-          onClose={() => setShowChat(false)}
-        />
+        <ChatPanel messages={chatFilteredMessages} myId={socket.id} activeRoom={activeRoom}
+          onSend={handleSendChat} onClose={() => setShowChat(false)} />
       )}
-
-      {/* ── Create Room Modal ── */}
       {pendingRoomPos && (
-        <CreateRoomModal
-          pendingLat={pendingRoomPos.lat}
-          pendingLng={pendingRoomPos.lng}
-          onConfirm={handleCreateRoom}
-          onCancel={() => setPendingRoomPos(null)}
-        />
+        <CreateRoomModal onConfirm={handleCreateRoom} onCancel={() => setPendingRoomPos(null)} />
       )}
 
-      {/* ── D-Pad Controls ── */}
-      <div style={{
-        position: 'absolute', bottom: 20, left: 16, zIndex: 20,
-        display: 'grid', gridTemplateColumns: 'repeat(3, 48px)', gap: 6,
-        userSelect: 'none',
-      }}>
-        <div />
-        <button className="ctrl-btn" aria-label="Move forward" {...getControlHandlers('w')}>↑</button>
-        <div />
-        <button className="ctrl-btn" aria-label="Move left" {...getControlHandlers('a')}>←</button>
-        <button className="ctrl-btn" aria-label="Move backward" {...getControlHandlers('s')}>↓</button>
-        <button className="ctrl-btn" aria-label="Move right" {...getControlHandlers('d')}>→</button>
+      {/* ── D-Pad + Voice ── */}
+      <div style={{ position: 'absolute', bottom: 18, left: 14, zIndex: 20, userSelect: 'none' }}>
+        {/* D-pad grid */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 44px)', gridTemplateRows: 'repeat(2, 44px)', gap: 5, marginBottom: 8 }}>
+          <div />
+          <DPadBtn icon={<Icon.ArrowUp />} label="Forward" handlers={getCtrlHandlers('w')} />
+          <div />
+          <DPadBtn icon={<Icon.ArrowLeft />} label="Left" handlers={getCtrlHandlers('a')} />
+          <DPadBtn icon={<Icon.ArrowDown />} label="Back" handlers={getCtrlHandlers('s')} />
+          <DPadBtn icon={<Icon.ArrowRight />} label="Right" handlers={getCtrlHandlers('d')} />
+        </div>
+        {/* Voice push-to-talk */}
+        <div style={{ display: 'flex', justifyContent: 'center' }}>
+          <MicButton onStart={startVoice} onStop={stopVoice} talking={voiceTalking} permitted={voicePermit} />
+        </div>
       </div>
 
-      {/* ── Online count ── */}
+      {/* Status bar */}
       <div style={{
-        position: 'absolute', bottom: 20, left: '50%', transform: 'translateX(-50%)',
-        background: 'rgba(8,11,20,0.85)',
-        backdropFilter: 'blur(12px)',
-        border: '1px solid rgba(99,179,237,0.12)',
-        borderRadius: 999, padding: '6px 18px',
-        fontSize: 11, color: '#7a93b8', fontFamily: "'Inter', sans-serif",
+        position: 'absolute', bottom: 18, left: '50%', transform: 'translateX(-50%)',
+        background: 'rgba(10,14,26,0.88)', backdropFilter: 'blur(12px)',
+        border: '1px solid rgba(255,255,255,0.07)', borderRadius: 999, padding: '5px 16px',
+        fontSize: 11, color: '#475569', fontFamily: "'Inter', sans-serif",
         fontWeight: 500, pointerEvents: 'none', zIndex: 10,
-        display: 'flex', alignItems: 'center', gap: 6,
+        display: 'flex', alignItems: 'center', gap: 8, letterSpacing: '0.02em',
       }}>
-        <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#00d4aa', boxShadow: '0 0 5px #00d4aa', display: 'inline-block' }} />
-        {Object.keys(players).length + 1} online
-        &nbsp;·&nbsp;
-        {Object.keys(rooms).length} room{Object.keys(rooms).length !== 1 ? 's' : ''}
+        <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#22c55e' }} />
+        <span>{onlineCount} online</span>
+        <span style={{ color: '#1e293b' }}>·</span>
+        <span>{roomCount} room{roomCount !== 1 ? 's' : ''}</span>
+        {voiceTalking && (
+          <>
+            <span style={{ color: '#1e293b' }}>·</span>
+            <span style={{ color: '#f87171', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Icon.Mic /> On Air
+            </span>
+          </>
+        )}
       </div>
     </div>
   );

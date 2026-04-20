@@ -1,114 +1,130 @@
 // client/src/components/UsernameEntry.jsx
 import React, { useState } from 'react';
 
-const AVATARS = ['🧑‍💻', '👩‍🎓', '🧑‍🎓', '👨‍💼', '👩‍💼', '🧑‍🏫', '👩‍🔬', '🧑‍🎨'];
+import { User, ArrowRight } from 'lucide-react';
+
+const UserIcon    = (p) => <User       size={18} {...p} />;
+const ArrowRight_ = (p) => <ArrowRight size={14} {...p} />;
+
+const AVATARS = [
+  { emoji: '🧑‍💻', label: 'Dev' },
+  { emoji: '👩‍🎓', label: 'Grad F' },
+  { emoji: '🧑‍🎓', label: 'Grad M' },
+  { emoji: '👨‍💼', label: 'Pro M' },
+  { emoji: '👩‍💼', label: 'Pro F' },
+  { emoji: '🧑‍🏫', label: 'Teacher' },
+  { emoji: '👩‍🔬', label: 'Sci F' },
+  { emoji: '🧑‍🎨', label: 'Artist' },
+];
 
 export default function UsernameEntry({ onConfirm }) {
-  const [name, setName] = useState('');
-  const [avatar, setAvatar] = useState(AVATARS[0]);
-  const [error, setError] = useState('');
+  const [name,   setName]   = useState('');
+  const [avatar, setAvatar] = useState(AVATARS[0].emoji);
+  const [error,  setError]  = useState('');
   const [focused, setFocused] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed) { setError('Please enter a display name'); return; }
-    if (trimmed.length > 20) { setError('Name must be 20 characters or less'); return; }
+    if (!trimmed)           { setError('Enter a display name'); return; }
+    if (trimmed.length > 20) { setError('Max 20 characters'); return; }
     onConfirm(trimmed, avatar);
   };
 
   return (
     <div style={{
       width: '100%', height: '100%',
-      background: '#080b14',
+      background: '#06080f',
       display: 'flex', alignItems: 'center', justifyContent: 'center',
       fontFamily: "'Inter', system-ui, sans-serif",
       position: 'relative', overflow: 'hidden',
     }}>
-      {/* Background effects */}
+      {/* Subtle grid */}
       <div style={{
-        position: 'absolute', top: '-20%', left: '-10%',
-        width: '60vw', height: '60vw', borderRadius: '50%',
-        background: 'radial-gradient(circle, rgba(79,142,247,0.1) 0%, transparent 70%)',
-        pointerEvents: 'none',
+        position: 'absolute', inset: 0, pointerEvents: 'none',
+        backgroundImage: 'linear-gradient(rgba(255,255,255,0.02) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.02) 1px, transparent 1px)',
+        backgroundSize: '64px 64px',
       }} />
+      {/* Ambient */}
       <div style={{
-        position: 'absolute', bottom: '-15%', right: '-5%',
-        width: '50vw', height: '50vw', borderRadius: '50%',
-        background: 'radial-gradient(circle, rgba(155,109,255,0.08) 0%, transparent 70%)',
-        pointerEvents: 'none',
-      }} />
-      <div style={{
-        position: 'absolute', inset: 0,
-        backgroundImage: `
-          linear-gradient(rgba(79,142,247,0.03) 1px, transparent 1px),
-          linear-gradient(90deg, rgba(79,142,247,0.03) 1px, transparent 1px)
-        `,
-        backgroundSize: '60px 60px',
+        position: 'absolute', top: '-10%', left: '50%', transform: 'translateX(-50%)',
+        width: '60vw', height: '50vh',
+        background: 'radial-gradient(ellipse, rgba(79,142,247,0.06) 0%, transparent 70%)',
         pointerEvents: 'none',
       }} />
 
       {/* Card */}
       <div style={{
         position: 'relative', zIndex: 1,
-        background: 'rgba(13,21,38,0.85)',
-        backdropFilter: 'blur(24px)',
-        border: '1px solid rgba(99,179,237,0.15)',
-        borderRadius: 28, padding: '48px 44px',
-        width: 440, maxWidth: '90vw',
-        boxShadow: '0 24px 80px rgba(0,0,0,0.6)',
-        animation: 'fadeInUp 0.5s ease both',
+        background: '#0c1221',
+        border: '1px solid rgba(255,255,255,0.09)',
+        borderRadius: 20, padding: '40px 36px',
+        width: 420, maxWidth: '92vw',
+        boxShadow: '0 20px 60px rgba(0,0,0,0.55)',
+        animation: 'fadeInUp 0.35s ease both',
       }}>
-        {/* Icon */}
-        <div style={{
-          width: 64, height: 64, borderRadius: 18, margin: '0 auto 24px',
-          background: 'linear-gradient(135deg, rgba(79,142,247,0.2), rgba(155,109,255,0.2))',
-          border: '1px solid rgba(99,179,237,0.3)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          fontSize: 30,
-        }}>{avatar}</div>
+        {/* Header */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 28 }}>
+          <div style={{
+            width: 36, height: 36, borderRadius: 10,
+            background: 'rgba(79,142,247,0.1)',
+            border: '1px solid rgba(79,142,247,0.22)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            color: '#4f8ef7', flexShrink: 0,
+          }}>
+            <UserIcon />
+          </div>
+          <div>
+            <h1 style={{
+              fontFamily: "'Space Grotesk', sans-serif",
+              fontSize: 18, fontWeight: 700, color: '#f1f5f9',
+              letterSpacing: '-0.02em', lineHeight: 1.2,
+            }}>Choose your identity</h1>
+            <p style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+              Others see this above your avatar
+            </p>
+          </div>
+        </div>
 
-        <h1 style={{
-          fontFamily: "'Space Grotesk', sans-serif",
-          fontSize: 26, fontWeight: 700, color: '#fff',
-          textAlign: 'center', marginBottom: 6,
-        }}>Choose Your Identity</h1>
-        <p style={{
-          fontSize: 14, color: '#7a93b8', textAlign: 'center',
-          marginBottom: 32, lineHeight: 1.6,
-        }}>
-          Pick an avatar and enter a display name.<br />Others will see this above your character.
-        </p>
+        {/* Divider */}
+        <div style={{ height: 1, background: 'rgba(255,255,255,0.06)', marginBottom: 24 }} />
 
-        {/* Avatar Picker */}
-        <div style={{ marginBottom: 24 }}>
-          <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#4f8ef7', letterSpacing: '0.8px', textTransform: 'uppercase', marginBottom: 10 }}>
-            Avatar
-          </label>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {/* Avatar picker */}
+        <div style={{ marginBottom: 22 }}>
+          <label style={{
+            display: 'block', fontSize: 11, fontWeight: 600,
+            color: '#475569', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 10,
+          }}>Avatar</label>
+          <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
             {AVATARS.map(a => (
               <button
-                key={a}
+                key={a.emoji}
                 type="button"
-                onClick={() => setAvatar(a)}
+                onClick={() => setAvatar(a.emoji)}
+                title={a.label}
                 style={{
-                  width: 44, height: 44, borderRadius: 12, fontSize: 22,
-                  border: avatar === a ? '2px solid #4f8ef7' : '1px solid rgba(99,179,237,0.15)',
-                  background: avatar === a ? 'rgba(79,142,247,0.15)' : 'rgba(255,255,255,0.03)',
-                  cursor: 'pointer', transition: 'all 0.15s',
-                  boxShadow: avatar === a ? '0 0 14px rgba(79,142,247,0.4)' : 'none',
+                  width: 40, height: 40, borderRadius: 9, fontSize: 20,
+                  border: avatar === a.emoji
+                    ? '1.5px solid rgba(79,142,247,0.7)'
+                    : '1px solid rgba(255,255,255,0.08)',
+                  background: avatar === a.emoji
+                    ? 'rgba(79,142,247,0.12)'
+                    : 'rgba(255,255,255,0.03)',
+                  cursor: 'pointer', transition: 'all 0.12s',
+                  outline: 'none',
                 }}
-              >{a}</button>
+              >{a.emoji}</button>
             ))}
           </div>
         </div>
 
-        {/* Name Input */}
+        {/* Name input */}
         <form onSubmit={handleSubmit}>
-          <div style={{ marginBottom: 20 }}>
-            <label style={{ display: 'block', fontSize: 11, fontWeight: 600, color: '#4f8ef7', letterSpacing: '0.8px', textTransform: 'uppercase', marginBottom: 10 }}>
-              Display Name
-            </label>
+          <div style={{ marginBottom: 18 }}>
+            <label style={{
+              display: 'block', fontSize: 11, fontWeight: 600,
+              color: '#475569', letterSpacing: '0.06em', textTransform: 'uppercase', marginBottom: 8,
+            }}>Display name</label>
             <input
               type="text"
               value={name}
@@ -120,42 +136,39 @@ export default function UsernameEntry({ onConfirm }) {
               autoFocus
               style={{
                 width: '100%', boxSizing: 'border-box',
-                background: 'rgba(255,255,255,0.05)',
-                border: `1px solid ${focused ? '#4f8ef7' : error ? '#f56565' : 'rgba(99,179,237,0.2)'}`,
-                borderRadius: 12, color: '#fff',
+                background: 'rgba(255,255,255,0.04)',
+                border: `1px solid ${error ? '#ef4444' : focused ? 'rgba(79,142,247,0.6)' : 'rgba(255,255,255,0.09)'}`,
+                borderRadius: 10, color: '#f1f5f9',
                 fontFamily: "'Inter', sans-serif",
-                fontSize: 16, padding: '14px 16px',
-                outline: 'none', transition: 'border-color 0.2s, box-shadow 0.2s',
-                boxShadow: focused ? '0 0 0 3px rgba(79,142,247,0.2)' : 'none',
+                fontSize: 14.5, padding: '11px 14px',
+                outline: 'none', transition: 'border-color 0.15s',
               }}
             />
-            {error && <p style={{ marginTop: 6, fontSize: 12, color: '#f56565' }}>{error}</p>}
-            <div style={{ marginTop: 6, fontSize: 11, color: '#4a6080', textAlign: 'right' }}>
-              {name.length}/20
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 5 }}>
+              {error
+                ? <span style={{ fontSize: 11, color: '#f87171' }}>{error}</span>
+                : <span />
+              }
+              <span style={{ fontSize: 11, color: '#1e293b' }}>{name.length}/20</span>
             </div>
           </div>
 
           <button
             type="submit"
             style={{
-              width: '100%', padding: '15px',
-              background: 'linear-gradient(135deg, #4f8ef7, #9b6dff)',
-              border: 'none', borderRadius: 12,
+              width: '100%', padding: '13px',
+              background: '#4f8ef7', border: 'none', borderRadius: 10,
               color: '#fff', fontFamily: "'Inter', sans-serif",
-              fontWeight: 700, fontSize: 16,
-              cursor: 'pointer', transition: 'all 0.2s',
-              boxShadow: '0 0 24px rgba(79,142,247,0.4)',
+              fontWeight: 600, fontSize: 14.5,
+              cursor: 'pointer', transition: 'background 0.15s',
+              display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8,
             }}
-            onMouseEnter={e => { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 0 40px rgba(79,142,247,0.6)'; }}
-            onMouseLeave={e => { e.currentTarget.style.transform = 'none'; e.currentTarget.style.boxShadow = '0 0 24px rgba(79,142,247,0.4)'; }}
+            onMouseEnter={e => e.currentTarget.style.background = '#3b7ae3'}
+            onMouseLeave={e => e.currentTarget.style.background = '#4f8ef7'}
           >
-            Enter Campus →
+            Enter Campus <ArrowRight_ />
           </button>
         </form>
-
-        <p style={{ marginTop: 20, fontSize: 12, color: '#4a6080', textAlign: 'center' }}>
-          You can always change this later
-        </p>
       </div>
     </div>
   );
