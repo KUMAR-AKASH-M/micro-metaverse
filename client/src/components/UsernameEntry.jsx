@@ -166,7 +166,7 @@ export default function UsernameEntry({ onConfirm }) {
             onMouseEnter={e => e.currentTarget.style.background = '#3b7ae3'}
             onMouseLeave={e => e.currentTarget.style.background = '#4f8ef7'}
           >
-            Enter Campus <ArrowRight_ />
+            Enter World <ArrowRight_ />
           </button>
         </form>
       </div>

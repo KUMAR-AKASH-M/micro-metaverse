@@ -19,7 +19,7 @@ const MapFallback = () => (
         border: '3px solid #4f8ef7', borderTopColor: 'transparent',
         borderRadius: '50%', animation: 'spin-slow 0.8s linear infinite',
       }} />
-      <p style={{ fontSize: 16, fontWeight: 500 }}>Loading LPU Campus...</p>
+      <p style={{ fontSize: 16, fontWeight: 500 }}>Loading Micro Metaverse...</p>
       <p style={{ fontSize: 12, color: '#4a6080' }}>Initialising 3D environment</p>
     </div>
   </div>

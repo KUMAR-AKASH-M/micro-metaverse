@@ -12,32 +12,28 @@ import MapboxGL, {
 import 'mapbox-gl/dist/mapbox-gl.css';
 import { Canvas } from 'react-three-map';
 import Avatar from './Avatar';
+import LocationSearch from './LocationSearch';
+import {
+  boundsFor,
+  clampToArea,
+  haversine,
+  initialLocation,
+  loadRecents,
+  addRecent,
+  nearbyRooms,
+  placeUrl,
+  LOCATION_STORAGE_KEY,
+  RECENT_STORAGE_KEY,
+} from '../lib/location';
 import io from 'socket.io-client';
 
 const socket = io(import.meta.env.VITE_SERVER_URL);
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
-const LPU_CENTER  = { lat: 31.2536, lng: 75.7036 };
-const LPU_BOUNDS  = [[75.6900, 31.2400], [75.7200, 31.2700]];
 const MOVE_STEP   = 0.00001;
 const MOVEMENT_KEYS = new Set(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright']);
 const CHAT_RADIUS_M = 100;
 const ROOM_JOIN_M   = 60;
-
-function haversine(lat1, lng1, lat2, lng2) {
-  const R = 6371000;
-  const f1 = (lat1 * Math.PI) / 180, f2 = (lat2 * Math.PI) / 180;
-  const df = ((lat2 - lat1) * Math.PI) / 180;
-  const dl = ((lng2 - lng1) * Math.PI) / 180;
-  const a = Math.sin(df/2)**2 + Math.cos(f1)*Math.cos(f2)*Math.sin(dl/2)**2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-}
-function clampToCampus(lat, lng) {
-  return {
-    lat: Math.min(LPU_BOUNDS[1][1], Math.max(LPU_BOUNDS[0][1], lat)),
-    lng: Math.min(LPU_BOUNDS[1][0], Math.max(LPU_BOUNDS[0][0], lng)),
-  };
-}
 
 import {
   Camera, Map, Plus, MessageSquare, MapPin, Users, X, Send,
@@ -335,10 +331,19 @@ function MicButton({ onStart, onStop, talking, permitted }) {
 // ── Main Map Component ──────────────────────────────────────────
 export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
   const [players, setPlayers]             = useState({});
-  const [myPos, setMyPos]                 = useState(LPU_CENTER);
+  // Current place — from the share link (?lat=&lng=&name=), the last
+  // saved spot, or the LPU default. The map, bounds and avatar all
+  // follow this one value.
+  const [location, setLocation]           = useState(() => initialLocation(window.location.search, window.localStorage));
+  const [recents, setRecents]             = useState(() => loadRecents(window.localStorage));
+  const [copied, setCopied]               = useState(false);
+  const [myPos, setMyPos]                 = useState({ lat: location.lat, lng: location.lng });
   const [isMoving, setIsMoving]           = useState(false);
   const [viewMode, setViewMode]           = useState('map');
   const [avatarBearing, setAvatarBearing] = useState(0);
+
+  // Walkable box around the current place.
+  const bounds = useMemo(() => boundsFor(location.lat, location.lng), [location]);
 
   // ── Rooms ─────────────────────────────────────────────────────
   const [rooms, setRooms]                 = useState({});
@@ -358,7 +363,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   const voiceChunks                       = useRef([]);
 
   const pressedKeysRef = useRef(new Set());
-  const myPosRef       = useRef(LPU_CENTER);
+  const myPosRef       = useRef({ lat: location.lat, lng: location.lng });
   const isMovingRef    = useRef(false);
   const viewModeRef    = useRef('map');
   const bearingRef     = useRef(0);
@@ -389,7 +394,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
 
   // ── Socket ───────────────────────────────────────────────────
   useEffect(() => {
-    socket.emit('join', { lat: LPU_CENTER.lat, lng: LPU_CENTER.lng, name: username });
+    socket.emit('join', { lat: location.lat, lng: location.lng, name: username });
     socket.on('stateUpdate', setPlayers);
     socket.on('roomsUpdate', setRooms);
     socket.on('chatMessage', (msg) => {
@@ -438,9 +443,9 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
 
   const moveBy = useCallback((dLat, dLng) => {
     const cur = myPosRef.current;
-    const next = clampToCampus(cur.lat + dLat, cur.lng + dLng);
+    const next = clampToArea(cur.lat + dLat, cur.lng + dLng, bounds);
     if (next.lat !== cur.lat || next.lng !== cur.lng) moveTo(next);
-  }, [moveTo]);
+  }, [moveTo, bounds]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -558,6 +563,9 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     return Object.entries(players).filter(([id]) => id !== socket.id);
   }, [players]);
 
+  // Rooms only near the current place — LPU rooms stay in LPU.
+  const visibleRooms = useMemo(() => nearbyRooms(rooms, location), [rooms, location]);
+
   const handleMapClick = useCallback((e) => {
     if (!placingRoom) return;
     setPendingRoomPos({ lat: e.lngLat.lat, lng: e.lngLat.lng });
@@ -573,6 +581,52 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     socket.emit('chatMessage', { text, roomId: activeRoom?.id || null });
   };
 
+  // ── Change place ──────────────────────────────────────────────
+  const handleLocationChange = useCallback((loc) => {
+    const next = {
+      name: loc.name,
+      shortName: loc.shortName || loc.name.split(',')[0],
+      lat: loc.lat,
+      lng: loc.lng,
+    };
+    setLocation(next);
+    const centre = { lat: next.lat, lng: next.lng };
+    myPosRef.current = centre;
+    setMyPos(centre);
+    socket.emit('move', centre);
+    try {
+      window.localStorage.setItem(LOCATION_STORAGE_KEY, JSON.stringify(next));
+      const merged = addRecent(loadRecents(window.localStorage), next);
+      window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(merged));
+      setRecents(merged);
+      // Shareable link — the URL always points at the current place.
+      window.history.replaceState(null, '', placeUrl(window.location.href, next));
+    } catch {
+      // Storage or history unavailable — the move still happened.
+    }
+    if (mapRef.current) {
+      const map = mapRef.current.getMap();
+      map.setMaxBounds(boundsFor(next.lat, next.lng));
+      const character = viewModeRef.current === 'character';
+      map.flyTo({
+        center: [next.lng, next.lat],
+        zoom: character ? 20 : 17,
+        pitch: character ? 80 : 45,
+        bearing: -15, duration: 1200,
+      });
+    }
+  }, []);
+
+  const copyPlaceLink = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Clipboard unavailable — nothing to show.
+    }
+  }, []);
+
   const getCtrlHandlers = useCallback((key) => ({
     onPointerDown: (e) => { e.preventDefault(); pressedKeysRef.current.add(key); },
     onPointerUp:   () => pressedKeysRef.current.delete(key),
@@ -586,7 +640,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   }, [chatMessages, activeRoom]);
 
   const onlineCount = Object.keys(players).length + 1;
-  const roomCount   = Object.keys(rooms).length;
+  const roomCount   = visibleRooms.length;
 
   return (
     <div style={{ position: 'absolute', inset: 0, width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -594,10 +648,10 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         ref={mapRef}
         mapboxAccessToken={MAPBOX_TOKEN}
         initialViewState={{
-          latitude: LPU_CENTER.lat, longitude: LPU_CENTER.lng,
+          latitude: location.lat, longitude: location.lng,
           zoom: 20, pitch: 80, bearing: -15,
         }}
-        maxBounds={LPU_BOUNDS}
+        maxBounds={bounds}
         style={{ width: '100%', height: '100%' }}
         mapStyle="mapbox://styles/mapbox/outdoors-v12"
         antialias={true}
@@ -654,8 +708,8 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
           p.name ? <PlayerNameMarker key={`nt-${id}`} pos={p} name={p.name} isMe={false} /> : null
         )}
 
-        {/* Room markers */}
-        {Object.values(rooms).map(room => (
+        {/* Room markers — only rooms near the current place */}
+        {visibleRooms.map(room => (
           <RoomMarker key={room.id} room={room}
             isNearby={haversine(myPos.lat, myPos.lng, room.lat, room.lng) <= ROOM_JOIN_M}
             onClick={() => { setActiveRoom(room); setShowChat(true); }}
@@ -670,6 +724,11 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         )}
       </MapboxGL>
 
+      {/* ── Place search: top-centre ── */}
+      <div style={{ position: 'absolute', top: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 25 }}>
+        <LocationSearch token={MAPBOX_TOKEN} onSelect={handleLocationChange} recents={recents} currentName={location.name} />
+      </div>
+
       {/* ── HUD: Top-Left ── */}
       <div style={{
         position: 'absolute', top: 14, left: 14,
@@ -681,10 +740,27 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         fontFamily: "'Inter', sans-serif", minWidth: 190,
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 8 }}>
-          <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(79,142,247,0.15)', border: '1px solid rgba(79,142,247,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4f8ef7' }}>
+          <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(79,142,247,0.15)', border: '1px solid rgba(79,142,247,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4f8ef7', flexShrink: 0 }}>
             <Icon.Globe />
           </div>
-          <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 14, fontWeight: 700, color: '#f1f5f9', letterSpacing: '-0.01em' }}>LPU Metaverse</span>
+          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.3 }}>
+            <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 14, fontWeight: 700, color: '#f1f5f9', letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>Micro Metaverse</span>
+            <span style={{ fontSize: 11, fontWeight: 500, color: '#60a5fa', display: 'flex', alignItems: 'center', gap: 3, maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <Icon.MapPin size={11} />{location.shortName}
+            </span>
+          </div>
+          <button
+            onClick={copyPlaceLink}
+            title="Copy a link to this place"
+            style={{
+              marginLeft: 'auto', pointerEvents: 'auto', flexShrink: 0,
+              background: 'rgba(79,142,247,0.12)', border: '1px solid rgba(79,142,247,0.3)',
+              borderRadius: 7, color: '#93c5fd', fontFamily: "'Inter', sans-serif",
+              fontSize: 10.5, fontWeight: 600, padding: '4px 8px', cursor: 'pointer',
+            }}
+          >
+            {copied ? 'Copied!' : 'Copy link'}
+          </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
           <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#22c55e', flexShrink: 0 }} />

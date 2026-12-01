@@ -11,9 +11,9 @@ const VideoIcon   = (p) => <Video        size={20} {...p} />;
 const ArrowRight_ = (p) => <ArrowRight   size={15} {...p} />;
 
 const FEATURES = [
-  { icon: <UsersIcon />, title: 'Live Multiplayer', desc: 'See other students move across campus in real-time. Every player is synced over WebSocket.' },
+  { icon: <UsersIcon />, title: 'Live Multiplayer', desc: 'See other people move around the world in real-time. Every player is synced over WebSocket.' },
   { icon: <MessageIcon />, title: 'Proximity Chat', desc: 'Text chat activates when you step within 100 m of another person. Walk away and it fades out.' },
-  { icon: <HomeIcon />, title: 'Drop Rooms', desc: 'Pin a named room to any spot on campus. A glowing marker stays visible from across the map.' },
+  { icon: <HomeIcon />, title: 'Drop Rooms', desc: 'Pin a named room to any spot on the map. A glowing marker stays visible from across the map.' },
   { icon: <VideoIcon />, title: '3D Avatars', desc: 'Walk around as your animated character. Switch between overhead map view and third-person mode.' },
 ];
 
@@ -62,12 +62,12 @@ export default function HomePage({ onEnter }) {
             <GlobeIcon />
           </div>
           <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontWeight: 700, fontSize: 15, color: '#f1f5f9', letterSpacing: '-0.01em' }}>
-            LPU Metaverse
+            Micro Metaverse
           </span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <span style={{ fontSize: 13, color: '#475569' }}>Phagwara Campus</span>
+          <span style={{ fontSize: 13, color: '#475569' }}>Anywhere on Earth</span>
           <button
             onClick={onEnter}
             style={{
@@ -114,7 +114,7 @@ export default function HomePage({ onEnter }) {
           maxWidth: 760,
           color: '#f8fafc',
         }}>
-          Explore LPU Campus
+          Explore Anywhere
           <br />
           <span style={{ color: '#4f8ef7' }}>in the Metaverse</span>
         </h1>
@@ -123,7 +123,7 @@ export default function HomePage({ onEnter }) {
           fontSize: 17, color: '#64748b', maxWidth: 520, lineHeight: 1.75,
           marginBottom: 40,
         }}>
-          Walk around Phagwara campus as a 3D avatar. Chat with nearby students,
+          Walk around any place on Earth as a 3D avatar. Chat with nearby people,
           drop rooms at landmarks, and connect in real-time.
         </p>
 
@@ -144,7 +144,7 @@ export default function HomePage({ onEnter }) {
             onMouseEnter={e => { e.currentTarget.style.background = '#3b7ae3'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
             onMouseLeave={e => { e.currentTarget.style.background = '#4f8ef7'; e.currentTarget.style.transform = 'none'; }}
           >
-            Enter Campus <ArrowRight_ />
+            Enter World <ArrowRight_ />
           </button>
           <a
             href="https://github.com/KUMAR-AKASH-M/micro-metaverse"
@@ -176,7 +176,7 @@ export default function HomePage({ onEnter }) {
           background: 'rgba(255,255,255,0.02)',
         }}>
           {[
-            { val: '3D',    lbl: 'Campus Map' },
+            { val: '3D',    lbl: 'World Map' },
             { val: 'Live',  lbl: 'Multiplayer' },
             { val: '100m',  lbl: 'Chat Range' },
             { val: 'WebGL', lbl: 'Renderer' },
@@ -212,7 +212,7 @@ export default function HomePage({ onEnter }) {
             fontSize: 'clamp(24px,3.5vw,36px)', fontWeight: 700,
             color: '#f1f5f9', letterSpacing: '-0.02em', maxWidth: 480,
           }}>
-            Built for real campus connection
+            Built for real connection, anywhere
           </h2>
         </div>
 
@@ -242,7 +242,7 @@ export default function HomePage({ onEnter }) {
               letterSpacing: '-0.02em', marginBottom: 8,
             }}>Ready to explore?</h2>
             <p style={{ fontSize: 14, color: '#64748b', lineHeight: 1.65, maxWidth: 420 }}>
-              Pick a username, step into campus, and start connecting with students around you.
+              Pick a username, step into the world, and start connecting with people around you.
             </p>
           </div>
           <button
@@ -259,7 +259,7 @@ export default function HomePage({ onEnter }) {
             onMouseEnter={e => { e.currentTarget.style.background = '#3b7ae3'; e.currentTarget.style.transform = 'translateY(-1px)'; }}
             onMouseLeave={e => { e.currentTarget.style.background = '#4f8ef7'; e.currentTarget.style.transform = 'none'; }}
           >
-            Enter Campus <ArrowRight_ />
+            Enter World <ArrowRight_ />
           </button>
         </div>
       </section>
@@ -272,7 +272,7 @@ export default function HomePage({ onEnter }) {
         fontSize: 12, color: '#1e293b',
         fontFamily: "'Inter', sans-serif",
       }}>
-        © 2026 LPU Metaverse — Lovely Professional University, Phagwara
+        © 2026 Micro Metaverse
       </footer>
     </div>
   );
