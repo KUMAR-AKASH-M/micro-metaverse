@@ -492,7 +492,7 @@ function MetaverseMapInner({
     if (viewMode === 'character') {
       map.flyTo({
         center: [myPosRef.current.lng, myPosRef.current.lat],
-        zoom: 20, pitch: 80, bearing: -15, duration: 900,
+        zoom: 19, pitch: 65, bearing: -15, duration: 900,
       });
     } else {
       // ⚠️ pitch must stay ≤ ~50° when maxBounds is set — at higher pitch the
@@ -1219,8 +1219,8 @@ function MetaverseMapInner({
       const character = viewModeRef.current === 'character';
       map.flyTo({
         center: [next.lng, next.lat],
-        zoom: character ? 20 : 17,
-        pitch: character ? 80 : 45,
+        zoom: character ? 19 : 17,
+        pitch: character ? 65 : 45,
         bearing: -15, duration: 1200,
       });
     }
@@ -1264,7 +1264,7 @@ function MetaverseMapInner({
         mapboxAccessToken={MAPBOX_TOKEN}
         initialViewState={{
           latitude: location.lat, longitude: location.lng,
-          zoom: 20, pitch: 80, bearing: -15,
+          zoom: 19, pitch: 65, bearing: -15,
         }}
         maxBounds={bounds}
         style={{ width: '100%', height: '100%' }}

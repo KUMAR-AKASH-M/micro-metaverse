@@ -511,8 +511,16 @@ html, body, #root {
   }
 
   .mm-controls-cluster {
-    bottom: 24px;
+    bottom: calc(28px + env(safe-area-inset-bottom, 0px));
     left: 10px;
+  }
+
+  .mm-status-bar {
+    left: auto;
+    right: 10px;
+    transform: none;
+    bottom: calc(28px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 190px);
   }
 
   .mm-dpad-grid {
