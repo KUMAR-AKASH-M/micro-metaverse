@@ -317,3 +317,153 @@ test('delta sync and 5km spatial interest filtering', { skip: !ioClient }, async
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('authenticated socket join uses account id/name and rejects invalid token gracefully', { skip: !ioClient }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-auth-socket-'));
+  const now = 1_700_000_000_000;
+  const googleClientId = 'test-client.apps.googleusercontent.com';
+  const srv = await startServer({
+    dataDir: dir,
+    authSecret: 'socket-test-secret',
+    googleClientId,
+    nowFn: () => now,
+    googleFetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        sub: 'sub-socket-alice',
+        aud: googleClientId,
+        iss: 'https://accounts.google.com',
+        exp: String(Math.floor(now / 1000) + 3600),
+        email: 'alice@socket.test',
+        email_verified: true,
+        name: 'Alice Account',
+      }),
+    }),
+  });
+  const clients = [];
+  const openClient = async () => {
+    const c = await connectClient(srv.url);
+    clients.push(c);
+    return c;
+  };
+  try {
+    const authRes = await fetch(`${srv.url}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'valid-cred' }),
+    });
+    const { token, user } = await authRes.json();
+
+    // Invalid token gets graceful AUTH_INVALID ack error (server stays up).
+    const badClient = await openClient();
+    const badAck = await emitAck(badClient, 'join', {
+      token: 'bad.token.value',
+      lat: 31.2536,
+      lng: 75.7036,
+    });
+    assert.equal(badAck.ok, false);
+    assert.equal(badAck.code, 'AUTH_INVALID');
+
+    // Valid token joins using account identity and owns created room by user.id.
+    const alice = await openClient();
+    const joinAck = await emitAck(alice, 'join', {
+      token,
+      name: 'Spoofed Name',
+      emoji: '👻',
+      lat: 31.2536,
+      lng: 75.7036,
+    });
+    assert.equal(joinAck.ok, true);
+    assert.equal(joinAck.isGuest, false);
+    assert.equal(joinAck.userId, user.id);
+    assert.equal(joinAck.ownerId, user.id);
+    assert.equal(joinAck.name, 'Alice Account');
+
+    const createAck = await emitAck(alice, 'createRoom', {
+      name: 'Account Room',
+      lat: 31.2536,
+      lng: 75.7036,
+    });
+    assert.equal(createAck.ok, true);
+    assert.equal(srv.rooms.get(createAck.roomId).creatorId, user.id);
+
+    // PATCH /api/auth/me broadcasts live playerUpdated to the socket.
+    const updatedPromise = waitForEvent(alice, 'playerUpdated');
+    await fetch(`${srv.url}/api/auth/me`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: 'Alice Live', emoji: '🚀' }),
+    });
+    const updatedEv = await updatedPromise;
+    assert.equal(updatedEv.player.name, 'Alice Live');
+    assert.equal(updatedEv.player.emoji, '🚀');
+  } finally {
+    clients.forEach((c) => c.disconnect());
+    await srv.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('voiceSignal relays within 80m VOICE_RADIUS and rejects out-of-range peers', { skip: !ioClient }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mm-voice-test-'));
+  const srv = await startServer({ dataDir: dir });
+  const clients = [];
+  const openClient = async () => {
+    const c = await connectClient(srv.url);
+    clients.push(c);
+    return c;
+  };
+  try {
+    const alice = await openClient();
+    const bob = await openClient();
+    const charlie = await openClient();
+
+    await emitAck(alice, 'join', { guestId: 'guest-alice-voice', name: 'Alice', lat: 31.2536, lng: 75.7036 });
+    // Bob ~30m north (inside 80m voice radius)
+    await emitAck(bob, 'join', { guestId: 'guest-bob-voice', name: 'Bob', lat: 31.25385, lng: 75.7036 });
+    // Charlie ~250m north (outside 80m voice radius)
+    await emitAck(charlie, 'join', { guestId: 'guest-charlie-voice', name: 'Charlie', lat: 31.2558, lng: 75.7036 });
+
+    // Voice state broadcast
+    const aliceSeesBobVoice = waitForEvent(alice, 'voiceState');
+    const vsAck = await emitAck(bob, 'voiceState', { active: true });
+    assert.equal(vsAck.ok, true);
+    const vsEvent = await aliceSeesBobVoice;
+    assert.equal(vsEvent.id, bob.id);
+    assert.equal(vsEvent.active, true);
+
+    // Self signal rejected
+    const selfAck = await emitAck(alice, 'voiceSignal', {
+      to: alice.id,
+      type: 'offer',
+      sdp: { type: 'offer', sdp: 'v=0\r\n' },
+    });
+    assert.equal(selfAck.ok, false);
+
+    // Nearby peer signal succeeds and relays
+    const bobOfferPromise = waitForEvent(bob, 'voiceSignal');
+    const nearAck = await emitAck(alice, 'voiceSignal', {
+      to: bob.id,
+      type: 'offer',
+      sdp: { type: 'offer', sdp: 'v=0\r\n' },
+    });
+    assert.equal(nearAck.ok, true);
+    const bobOffer = await bobOfferPromise;
+    assert.equal(bobOffer.from, alice.id);
+    assert.equal(bobOffer.type, 'offer');
+
+    // Out-of-range peer signal rejected
+    const farAck = await emitAck(alice, 'voiceSignal', {
+      to: charlie.id,
+      type: 'offer',
+      sdp: { type: 'offer', sdp: 'v=0\r\n' },
+    });
+    assert.equal(farAck.ok, false);
+    assert.match(farAck.error, /80m/);
+  } finally {
+    clients.forEach((c) => c.disconnect());
+    await srv.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

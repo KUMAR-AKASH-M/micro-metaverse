@@ -24,12 +24,28 @@ const {
   validateCreateRoomPayload,
   validateRoomIdPayload,
   validateChatPayload,
-  validateVoicePayload,
+  validateVoiceStatePayload,
+  validateVoiceSignalPayload,
   canAcceptRoom,
   createRateLimiter,
 } = require('./helpers');
 const { createLogger } = require('./logger');
-const { createRoomStore } = require('./store');
+const { openDatabase } = require('./db');
+const { createRoomStore, ROOM_TTL_MS } = require('./store');
+const {
+  TOKEN_TTL_SECONDS,
+  resolveAuthSecret,
+  resolveGoogleClientId,
+  validateGoogleCredentialPayload,
+  verifyGoogleIdToken,
+  signToken,
+  verifyToken,
+  extractBearerToken,
+  toPublicUser,
+  createUserStore,
+  createHttpRateLimiter,
+  validateProfileUpdatePayload,
+} = require('./auth');
 
 const DEFAULT_ALLOWED_ORIGINS = [
   'http://localhost:5173',
@@ -73,9 +89,15 @@ function securityHeaders(req, res, next) {
 function createMetaverseServer({
   allowedOrigins,
   dataDir,
-  saveDebounceMs,
-  roomTtlMs,
+  roomTtlMs = ROOM_TTL_MS,
+  authSecret: explicitAuthSecret,
+  googleClientId: explicitGoogleClientId,
+  googleFetch = globalThis.fetch,
+  authTokenTtlSeconds = TOKEN_TTL_SECONDS,
+  authRateLimitMax = 20,
+  authRateLimitWindowMs = 60 * 1000,
   logger = createLogger(),
+  nowFn = () => Date.now(),
 } = {}) {
   const origins = allowedOrigins || parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
   const allowAll = origins.includes('*');
@@ -88,23 +110,40 @@ function createMetaverseServer({
     return callback(new Error(`Origin not allowed by CORS: ${origin}`));
   };
 
+  const authSecret = resolveAuthSecret(explicitAuthSecret, logger);
+  const googleClientId = resolveGoogleClientId(explicitGoogleClientId, logger);
+
   const app = express();
   app.disable('x-powered-by');
   app.use(securityHeaders);
   app.use(express.json({ limit: '16kb' }));
   app.use(cors({ origin: corsOrigin }));
 
+  const { db, dbPath, dataDir: resolvedDataDir } = openDatabase({ dataDir });
   const roomStore = createRoomStore({
-    dataDir,
-    debounceMs: saveDebounceMs,
+    dataDir: resolvedDataDir,
+    db,
     ttlMs: roomTtlMs,
     logger,
+    nowFn,
   });
+  const userStore = createUserStore(db, { nowFn });
 
-  const players = new Map();        // socketId -> { lat, lng, name, emoji, bearing, isMoving, guestId }
+  const players = new Map();        // socketId -> { lat, lng, name, emoji, bearing, isMoving, voiceActive, ownerId, userId, guestId, isGuest }
   const visiblePlayers = new Map(); // socketId -> Set<otherSocketId> (within INTEREST_RADIUS)
-  const rooms = roomStore.load();   // roomId   -> { id, name, lat, lng, creatorId (guestId), createdAt }
-  const rateLimiter = createRateLimiter();
+  const rooms = roomStore.load();   // roomId   -> { id, name, lat, lng, creatorId (ownerId), createdAt, expiresAt }
+  const rateLimiter = createRateLimiter(nowFn);
+
+  const authWriteLimiter = createHttpRateLimiter({
+    windowMs: authRateLimitWindowMs,
+    maxRequests: authRateLimitMax,
+    nowFn,
+  });
+  const authReadLimiter = createHttpRateLimiter({
+    windowMs: authRateLimitWindowMs,
+    maxRequests: Math.max(authRateLimitMax * 3, 60),
+    nowFn,
+  });
 
   const metrics = {
     connectionsTotal: 0,
@@ -112,10 +151,32 @@ function createMetaverseServer({
     movesTotal: 0,
     roomsCreatedTotal: 0,
     roomsDeletedTotal: 0,
+    voiceSignalsTotal: 0,
   };
 
-  logger.info('rooms_loaded', { count: rooms.size, dataDir: roomStore.dataDir });
+  logger.info('db_ready', { dbPath, rooms: rooms.size });
 
+  function authenticateRequest(req, res, next) {
+    const token = extractBearerToken(req.headers.authorization);
+    if (!token) {
+      res.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const verified = verifyToken(token, authSecret, { nowMs: nowFn() });
+    if (!verified.ok) {
+      res.status(401).json({ error: verified.error || 'Invalid or expired token' });
+      return;
+    }
+    const user = userStore.findById(verified.userId);
+    if (!user) {
+      res.status(401).json({ error: 'Account not found' });
+      return;
+    }
+    req.authUser = user;
+    next();
+  }
+
+  // ── Health & Metrics ──────────────────────────────────
   app.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
@@ -136,14 +197,90 @@ function createMetaverseServer({
       movesTotal: metrics.movesTotal,
       roomsCreatedTotal: metrics.roomsCreatedTotal,
       roomsDeletedTotal: metrics.roomsDeletedTotal,
+      voiceSignalsTotal: metrics.voiceSignalsTotal,
       memory: getMemoryStats(),
     });
+  });
+
+  // ── Auth API (Google Sign-In only) ────────────────────
+  app.post('/api/auth/google', authWriteLimiter, async (req, res) => {
+    if (!googleClientId) {
+      res.status(503).json({
+        error: 'Google sign-in is not configured on the server (set GOOGLE_CLIENT_ID).',
+      });
+      return;
+    }
+
+    const parsed = validateGoogleCredentialPayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const verified = await verifyGoogleIdToken(parsed.value.credential, {
+      clientId: googleClientId,
+      fetchFn: googleFetch,
+      nowMs: nowFn(),
+    });
+    if (!verified.ok) {
+      logger.warn('auth_google_rejected', { reason: verified.error, status: verified.status });
+      res.status(verified.status || 401).json({ error: verified.error });
+      return;
+    }
+
+    let user;
+    try {
+      user = userStore.upsertGoogleUser(verified.profile);
+    } catch (err) {
+      logger.error('auth_google_upsert_failed', { error: err.message });
+      res.status(500).json({ error: 'Failed to sign in with Google' });
+      return;
+    }
+
+    const token = signToken(user.id, authSecret, { nowMs: nowFn(), ttlSeconds: authTokenTtlSeconds });
+    logger.info('auth_google_login', { userId: user.id });
+    res.json({ token, user: toPublicUser(user) });
+  });
+
+  app.get('/api/auth/me', authReadLimiter, authenticateRequest, (req, res) => {
+    res.json({ user: toPublicUser(req.authUser) });
+  });
+
+  app.patch('/api/auth/me', authReadLimiter, authenticateRequest, (req, res) => {
+    const parsed = validateProfileUpdatePayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const updated = userStore.updateProfile(req.authUser.id, parsed.value);
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found' });
+      return;
+    }
+
+    // Keep any live sockets for this user in sync with updated profile.
+    for (const [socketId, player] of players.entries()) {
+      if (player.userId === updated.id) {
+        player.name = updated.name;
+        player.emoji = updated.emoji;
+        const pub = toPublicPlayer(player);
+        io.to(socketId).emit('playerUpdated', { id: socketId, player: pub });
+        const visible = visiblePlayers.get(socketId);
+        if (visible) {
+          for (const otherId of visible) {
+            io.to(otherId).emit('playerUpdated', { id: socketId, player: pub });
+          }
+        }
+      }
+    }
+
+    res.json({ user: toPublicUser(updated) });
   });
 
   const server = http.createServer(app);
   const io = new Server(server, {
     cors: { origin: corsOrigin },
-    maxHttpBufferSize: 2 * 1024 * 1024,
+    maxHttpBufferSize: 256 * 1024,
   });
 
   function emitRooms(target = io) {
@@ -190,7 +327,6 @@ function createMetaverseServer({
     const pruned = roomStore.pruneExpired(rooms);
     if (pruned > 0) {
       logger.info('rooms_pruned', { pruned, remaining: rooms.size });
-      roomStore.scheduleSave(rooms);
       emitRooms();
     }
   }, PRUNE_INTERVAL_MS);
@@ -209,13 +345,59 @@ function createMetaverseServer({
         return;
       }
 
+      const { lat, lng, name, emoji, guestId, token } = parsed.value;
+      let playerName = name;
+      let playerEmoji = emoji;
+      let userId = null;
+      let ownerId = guestId;
+      let isGuest = true;
+
+      if (token) {
+        const verified = verifyToken(token, authSecret, { nowMs: nowFn() });
+        if (!verified.ok) {
+          logger.warn('join_auth_invalid', { socketId: socket.id, reason: verified.error });
+          ackSafe(ack, {
+            ok: false,
+            code: 'AUTH_INVALID',
+            error: verified.error || 'Session expired or invalid. Please sign in again.',
+          });
+          return;
+        }
+        const user = userStore.findById(verified.userId);
+        if (!user) {
+          logger.warn('join_auth_user_missing', { socketId: socket.id });
+          ackSafe(ack, {
+            ok: false,
+            code: 'AUTH_INVALID',
+            error: 'Account not found. Please sign in again.',
+          });
+          return;
+        }
+        userId = user.id;
+        ownerId = user.id;
+        playerName = user.name;
+        playerEmoji = user.emoji;
+        isGuest = false;
+      }
+
       // If this socket re-joins, tear down prior visibility links first.
       if (players.has(socket.id)) {
         clearVisibility(socket.id);
       }
 
-      const { lat, lng, name, emoji, guestId } = parsed.value;
-      const player = { lat, lng, name, emoji, bearing: 0, isMoving: false, guestId };
+      const player = {
+        lat,
+        lng,
+        name: playerName,
+        emoji: playerEmoji,
+        bearing: 0,
+        isMoving: false,
+        voiceActive: false,
+        ownerId,
+        userId,
+        guestId: isGuest ? guestId : null,
+        isGuest,
+      };
       players.set(socket.id, player);
       leaveOutOfRangeRooms(socket, player);
 
@@ -235,8 +417,17 @@ function createMetaverseServer({
 
       socket.emit('stateUpdate', initialState);
       emitRooms(socket);
-      ackSafe(ack, { ok: true, id: socket.id, guestId });
-      logger.info('player_joined', { socketId: socket.id, name, lat, lng });
+      ackSafe(ack, {
+        ok: true,
+        id: socket.id,
+        ownerId,
+        userId,
+        guestId: player.guestId,
+        name: player.name,
+        emoji: player.emoji,
+        isGuest,
+      });
+      logger.info('player_joined', { socketId: socket.id, name: player.name, isGuest, lat, lng });
     });
 
     // ── Move ──────────────────────────────────────────────
@@ -303,7 +494,7 @@ function createMetaverseServer({
         ackSafe(ack, { ok: false, error: parsed.error });
         return;
       }
-      const capCheck = canAcceptRoom(rooms, player.guestId, MAX_ROOMS_PER_USER, MAX_TOTAL_ROOMS);
+      const capCheck = canAcceptRoom(rooms, player.ownerId, MAX_ROOMS_PER_USER, MAX_TOTAL_ROOMS);
       if (!capCheck.ok) {
         ackSafe(ack, { ok: false, error: capCheck.error });
         return;
@@ -311,13 +502,15 @@ function createMetaverseServer({
 
       const id = uuidv4();
       const { name, lat, lng } = parsed.value;
-      const room = { id, name, lat, lng, creatorId: player.guestId, createdAt: Date.now() };
+      const createdAt = nowFn();
+      const expiresAt = createdAt + roomStore.ttlMs;
+      const room = { id, name, lat, lng, creatorId: player.ownerId, createdAt, expiresAt };
       rooms.set(id, room);
       metrics.roomsCreatedTotal += 1;
-      roomStore.scheduleSave(rooms);
+      roomStore.saveRoom(room);
       emitRooms();
       ackSafe(ack, { ok: true, roomId: id });
-      logger.info('room_created', { roomId: id, name, lat, lng, creatorName: player.name });
+      logger.info('room_created', { roomId: id, name, lat, lng, creatorName: player.name, isGuest: player.isGuest });
     });
 
     // ── Delete Room ───────────────────────────────────────
@@ -337,14 +530,14 @@ function createMetaverseServer({
         ackSafe(ack, { ok: false, error: 'Room not found' });
         return;
       }
-      if (room.creatorId !== player.guestId) {
+      if (room.creatorId !== player.ownerId) {
         ackSafe(ack, { ok: false, error: 'Only the creator can delete this room' });
         return;
       }
       rooms.delete(room.id);
       metrics.roomsDeletedTotal += 1;
       io.in(roomChannel(room.id)).socketsLeave(roomChannel(room.id));
-      roomStore.scheduleSave(rooms);
+      roomStore.deleteRoom(room.id);
       emitRooms();
       ackSafe(ack, { ok: true });
       logger.info('room_deleted', { roomId: room.id, name: room.name });
@@ -411,7 +604,7 @@ function createMetaverseServer({
         senderEmoji: sender.emoji,
         text,
         roomId,
-        timestamp: Date.now(),
+        timestamp: nowFn(),
       };
 
       if (roomId) {
@@ -443,37 +636,74 @@ function createMetaverseServer({
       }
     });
 
-    // ── Voice Message ─────────────────────────────────────
-    socket.on('voiceMessage', (payload, ack) => {
-      const sender = players.get(socket.id);
-      if (!sender) {
-        ackSafe(ack, { ok: false, error: 'Join before sending voice' });
+    // ── Live Voice State (join / leave voice) ─────────────
+    socket.on('voiceState', (payload, ack) => {
+      const player = players.get(socket.id);
+      if (!player) {
+        ackSafe(ack, { ok: false, error: 'Join before toggling voice' });
         return;
       }
-      if (!rateLimiter.allow(socket.id, 'voiceMessage', RATE_LIMITS.voiceMessage)) {
-        ackSafe(ack, { ok: false, error: 'Sending voice messages too quickly' });
+      if (!rateLimiter.allow(socket.id, 'voiceState', RATE_LIMITS.voiceState)) {
+        ackSafe(ack, { ok: false, error: 'Updating voice state too quickly' });
         return;
       }
-      const parsed = validateVoicePayload(payload);
+      const parsed = validateVoiceStatePayload(payload);
       if (!parsed.ok) {
         ackSafe(ack, { ok: false, error: parsed.error });
         return;
       }
-
-      const { audioData } = parsed.value;
-      for (const [id, p] of players.entries()) {
-        if (id === socket.id) continue;
-        const dist = haversine(sender.lat, sender.lng, p.lat, p.lng);
-        if (dist <= VOICE_RADIUS) {
-          io.to(id).emit('voiceMessage', {
-            senderId: socket.id,
-            senderName: sender.name,
-            senderEmoji: sender.emoji,
-            audioData,
-          });
+      player.voiceActive = parsed.value.active;
+      const visible = visiblePlayers.get(socket.id);
+      if (visible) {
+        for (const otherId of visible) {
+          io.to(otherId).emit('voiceState', { id: socket.id, active: player.voiceActive });
         }
       }
-      metrics.messagesTotal += 1;
+      ackSafe(ack, { ok: true, active: player.voiceActive });
+    });
+
+    // ── Live Voice Signaling (WebRTC offer / answer / ice) ─
+    socket.on('voiceSignal', (payload, ack) => {
+      const sender = players.get(socket.id);
+      if (!sender) {
+        ackSafe(ack, { ok: false, error: 'Join before using live voice' });
+        return;
+      }
+      if (!rateLimiter.allowWindow(
+        socket.id,
+        'voiceSignal',
+        RATE_LIMITS.voiceSignalWindowMs,
+        RATE_LIMITS.voiceSignalMaxPerWindow
+      )) {
+        ackSafe(ack, { ok: false, error: 'Too many voice signals' });
+        return;
+      }
+      const parsed = validateVoiceSignalPayload(payload);
+      if (!parsed.ok) {
+        ackSafe(ack, { ok: false, error: parsed.error });
+        return;
+      }
+      const { to, type, sdp, candidate } = parsed.value;
+      if (to === socket.id) {
+        ackSafe(ack, { ok: false, error: 'Cannot signal self' });
+        return;
+      }
+      const target = players.get(to);
+      if (!target) {
+        ackSafe(ack, { ok: false, error: 'Target peer not found' });
+        return;
+      }
+      const dist = haversine(sender.lat, sender.lng, target.lat, target.lng);
+      if (dist > VOICE_RADIUS) {
+        ackSafe(ack, { ok: false, error: `Peer is outside ${VOICE_RADIUS}m voice range` });
+        return;
+      }
+
+      const outgoing = { from: socket.id, type };
+      if (sdp) outgoing.sdp = sdp;
+      if (candidate !== undefined) outgoing.candidate = candidate;
+      io.to(to).emit('voiceSignal', outgoing);
+      metrics.voiceSignalsTotal += 1;
       ackSafe(ack, { ok: true });
     });
 
@@ -487,18 +717,31 @@ function createMetaverseServer({
     });
   });
 
+  let cleanedUp = false;
   function closeCleanup() {
+    if (cleanedUp) return;
+    cleanedUp = true;
     clearInterval(pruneTimer);
     roomStore.flushSync(rooms);
+    try {
+      db.close();
+    } catch {
+      // Ignore already-closed DB
+    }
   }
 
   return {
     app,
     server,
     io,
+    db,
+    dbPath,
     players,
     rooms,
     roomStore,
+    userStore,
+    authSecret,
+    googleClientId,
     metrics,
     allowedOrigins: origins,
     flushRooms: () => roomStore.flush(rooms),
@@ -523,7 +766,7 @@ if (require.main === module) {
     try {
       closeCleanup();
     } catch (err) {
-      logger.error('rooms_flush_on_shutdown_failed', { error: err.message });
+      logger.error('db_close_on_shutdown_failed', { error: err.message });
     }
 
     const forceTimer = setTimeout(() => {

@@ -19,6 +19,13 @@ import HUD from './HUD';
 import ErrorToast from './ErrorToast';
 import { getOrCreateIdentity } from '../lib/identity';
 import {
+  VOICE_RADIUS_M,
+  buildIceServers,
+  shouldInitiateOffer,
+  getVoiceEligiblePeers,
+  describeMicError,
+} from '../lib/voice';
+import {
   boundsFor,
   clampToArea,
   haversine,
@@ -45,6 +52,12 @@ const CHAT_RADIUS_M      = 100;
 const ROOM_JOIN_M        = 60;  // auto-select room when walking inside
 const ROOM_RADIUS_M      = 100; // matches server ROOM_RADIUS for join/chat
 
+const ICE_SERVERS = buildIceServers({
+  turnUrl: import.meta.env.VITE_TURN_URL,
+  turnUsername: import.meta.env.VITE_TURN_USERNAME,
+  turnCredential: import.meta.env.VITE_TURN_CREDENTIAL,
+});
+
 function isEditableTarget(target) {
   if (!target || typeof target !== 'object') return false;
   const tag = target.tagName;
@@ -52,19 +65,6 @@ function isEditableTarget(target) {
   if (target.isContentEditable) return true;
   if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) return true;
   return false;
-}
-
-function pickAudioMimeType() {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return '';
-  }
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/ogg;codecs=opus',
-    'audio/mp4',
-  ];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
 }
 
 import {
@@ -355,15 +355,42 @@ function CreateRoomModal({ onConfirm, onCancel }) {
 }
 
 // ── Main Map Component ──────────────────────────────────────────
-export default function MetaverseMap({ guestId, username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
+export default function MetaverseMap({
+  guestId,
+  authToken = '',
+  authUser = null,
+  username = 'Anonymous',
+  avatarEmoji = '🧑‍💻',
+  onLogout,
+  onAuthInvalid,
+}) {
   if (!MAPBOX_TOKEN) {
     return <MissingTokenFallback />;
   }
-  return <MetaverseMapInner guestId={guestId} username={username} avatarEmoji={avatarEmoji} />;
+  return (
+    <MetaverseMapInner
+      guestId={guestId}
+      authToken={authToken}
+      authUser={authUser}
+      username={username}
+      avatarEmoji={avatarEmoji}
+      onLogout={onLogout}
+      onAuthInvalid={onAuthInvalid}
+    />
+  );
 }
 
-function MetaverseMapInner({ guestId, username, avatarEmoji }) {
+function MetaverseMapInner({
+  guestId,
+  authToken,
+  authUser,
+  username,
+  avatarEmoji,
+  onLogout,
+  onAuthInvalid,
+}) {
   const [myGuestId]                       = useState(() => guestId || getOrCreateIdentity(window.localStorage).guestId);
+  const [myOwnerId, setMyOwnerId]         = useState(() => authUser?.id || guestId || getOrCreateIdentity(window.localStorage).guestId);
   const [myId, setMyId]                   = useState(() => socket.id || null);
   const [connStatus, setConnStatus]       = useState(() => (socket.connected ? 'connected' : 'connecting'));
   const [toastError, setToastError]       = useState('');
@@ -395,13 +422,17 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
   const [showChat, setShowChat]           = useState(false);
   const [chatError, setChatError]         = useState('');
 
-  // ── Voice ─────────────────────────────────────────────────────
-  const [voiceTalking, setVoiceTalking]   = useState(false);
-  const [voicePermit, setVoicePermit]     = useState(false);
+  // ── Live Voice (WebRTC mesh within VOICE_RADIUS_M = 80m) ───────
+  const [voiceJoined, setVoiceJoined]     = useState(false);
+  const [voiceMuted, setVoiceMuted]       = useState(false);
+  const [voicePeerCount, setVoicePeerCount] = useState(0);
   const [voiceError, setVoiceError]       = useState('');
-  const mediaRecRef                       = useRef(null);
-  const voiceChunks                       = useRef([]);
-  const voiceActiveRef                    = useRef(false);
+  const voiceJoinedRef                    = useRef(false);
+  const localStreamRef                    = useRef(null);
+  const peersRef                          = useRef(new Map()); // peerId -> RTCPeerConnection
+  const audioElsRef                       = useRef(new Map()); // peerId -> HTMLAudioElement
+  const pendingIceRef                     = useRef(new Map()); // peerId -> RTCIceCandidateInit[]
+  const audioContainerRef                 = useRef(null);
   const voiceErrorTimerRef                = useRef(null);
   const chatErrorTimerRef                 = useRef(null);
   const toastErrorTimerRef                = useRef(null);
@@ -495,20 +526,192 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
     return haversine(myPos.lat, myPos.lng, activeRoom.lat, activeRoom.lng) <= ROOM_RADIUS_M;
   }, [activeRoom, myPos]);
 
+  // ── WebRTC live voice helpers ─────────────────────────────────
+  const closePeer = useCallback((peerId) => {
+    const pc = peersRef.current.get(peerId);
+    if (pc) {
+      try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.onconnectionstatechange = null;
+        pc.close();
+      } catch {
+        // Ignore close errors
+      }
+      peersRef.current.delete(peerId);
+    }
+    const audioEl = audioElsRef.current.get(peerId);
+    if (audioEl) {
+      try {
+        audioEl.srcObject = null;
+        audioEl.remove();
+      } catch {
+        // Ignore DOM errors
+      }
+      audioElsRef.current.delete(peerId);
+    }
+    pendingIceRef.current.delete(peerId);
+    setVoicePeerCount(peersRef.current.size);
+  }, []);
+
+  const teardownVoice = useCallback((notifyServer = false) => {
+    voiceJoinedRef.current = false;
+    setVoiceJoined(false);
+    setVoiceMuted(false);
+    for (const peerId of Array.from(peersRef.current.keys())) {
+      closePeer(peerId);
+    }
+    pendingIceRef.current.clear();
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    setVoicePeerCount(0);
+    if (notifyServer && socket.connected) {
+      socket.emit('voiceState', { active: false });
+    }
+  }, [closePeer]);
+
+  const flushPendingIce = useCallback(async (peerId, pc) => {
+    const queued = pendingIceRef.current.get(peerId);
+    if (!queued || queued.length === 0) return;
+    pendingIceRef.current.delete(peerId);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(candidate);
+      } catch {
+        // Ignore stale ICE candidates
+      }
+    }
+  }, []);
+
+  const createPeerConnection = useCallback((peerId) => {
+    const existing = peersRef.current.get(peerId);
+    if (existing) return existing;
+
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const stream = localStreamRef.current;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        pc.addTrack(track, stream);
+      }
+    }
+
+    pc.onicecandidate = (event) => {
+      if (!event.candidate || !voiceJoinedRef.current) return;
+      socket.emit('voiceSignal', {
+        to: peerId,
+        type: 'ice',
+        candidate: event.candidate.toJSON ? event.candidate.toJSON() : {
+          candidate: event.candidate.candidate,
+          sdpMid: event.candidate.sdpMid,
+          sdpMLineIndex: event.candidate.sdpMLineIndex,
+          usernameFragment: event.candidate.usernameFragment,
+        },
+      });
+    };
+
+    pc.ontrack = (event) => {
+      const [remoteStream] = event.streams;
+      if (!remoteStream) return;
+      let audioEl = audioElsRef.current.get(peerId);
+      if (!audioEl) {
+        audioEl = document.createElement('audio');
+        audioEl.autoplay = true;
+        audioEl.playsInline = true;
+        audioEl.setAttribute('data-peer-id', peerId);
+        audioContainerRef.current?.appendChild(audioEl);
+        audioElsRef.current.set(peerId, audioEl);
+      }
+      audioEl.srcObject = remoteStream;
+      audioEl.play().catch(() => {
+        // Ignore autoplay rejections until next user gesture
+      });
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        closePeer(peerId);
+      }
+    };
+
+    peersRef.current.set(peerId, pc);
+    setVoicePeerCount(peersRef.current.size);
+    return pc;
+  }, [closePeer]);
+
+  // Keep voice mesh in sync with nearby peers who have voice enabled.
+  useEffect(() => {
+    if (!voiceJoined || !myId) return;
+    const eligible = new Set(getVoiceEligiblePeers(players, myId, myPos, VOICE_RADIUS_M));
+
+    // Close connections for peers no longer eligible (left, muted voice, out of range).
+    for (const peerId of Array.from(peersRef.current.keys())) {
+      if (!eligible.has(peerId)) {
+        closePeer(peerId);
+      }
+    }
+
+    // Initiate offers deterministically (tie-breaker avoids glare).
+    for (const peerId of eligible) {
+      if (peersRef.current.has(peerId)) continue;
+      if (!shouldInitiateOffer(myId, peerId)) continue;
+      const pc = createPeerConnection(peerId);
+      pc.createOffer()
+        .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+        .then((offer) => {
+          if (!voiceJoinedRef.current) return;
+          socket.emit('voiceSignal', {
+            to: peerId,
+            type: 'offer',
+            sdp: { type: offer.type, sdp: offer.sdp },
+          }, (res) => {
+            if (res && !res.ok) {
+              closePeer(peerId);
+            }
+          });
+        })
+        .catch(() => {
+          closePeer(peerId);
+        });
+    }
+  }, [voiceJoined, players, myId, myPos, createPeerConnection, closePeer]);
+
+  // Clean up WebRTC resources on unmount.
+  useEffect(() => () => {
+    teardownVoice(true);
+  }, [teardownVoice]);
+
   // ── Socket ───────────────────────────────────────────────────
   useEffect(() => {
     const emitJoin = () => {
       setMyId(socket.id || null);
       setConnStatus('connected');
-      socket.emit('join', {
-        guestId: myGuestId,
+      const joinPayload = {
         lat: myPosRef.current.lat,
         lng: myPosRef.current.lng,
         name: username,
         emoji: avatarEmoji,
-      }, (res) => {
+      };
+      if (authToken) {
+        joinPayload.token = authToken;
+      } else {
+        joinPayload.guestId = myGuestId;
+      }
+      socket.emit('join', joinPayload, (res) => {
         if (res && !res.ok) {
-          showToastError(res.error || 'Could not join server.');
+          const msg = res.error || 'Could not join server.';
+          showToastError(msg);
+          if (res.code === 'AUTH_INVALID') {
+            onAuthInvalid?.(msg);
+          }
+          return;
+        }
+        if (res?.ownerId) {
+          setMyOwnerId(res.ownerId);
+        }
+        if (voiceJoinedRef.current) {
+          socket.emit('voiceState', { active: true });
         }
       });
       // Rejoin the room we were in before reconnect if still tracked.
@@ -525,6 +728,9 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
     const onDisconnect = (reason) => {
       setMyId(null);
       setConnStatus('reconnecting');
+      for (const peerId of Array.from(peersRef.current.keys())) {
+        closePeer(peerId);
+      }
       if (reason === 'io server disconnect') {
         showToastError('Disconnected by server.');
       }
@@ -554,6 +760,11 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
       setPlayers((prev) => ({ ...prev, [id]: player }));
     };
 
+    const onPlayerUpdated = ({ id, player }) => {
+      if (!id || !player) return;
+      setPlayers((prev) => ({ ...prev, [id]: player }));
+    };
+
     const onPlayerMoved = ({ id, lat, lng, bearing, isMoving: moving }) => {
       if (!id) return;
       setPlayers((prev) => {
@@ -574,6 +785,7 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
 
     const onPlayerLeft = ({ id }) => {
       if (!id) return;
+      closePeer(id);
       setPlayers((prev) => {
         if (!(id in prev)) return prev;
         const next = { ...prev };
@@ -587,12 +799,52 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
       setShowChat(true);
     };
 
-    const onVoiceMessage = ({ audioData }) => {
+    const onVoiceState = ({ id, active }) => {
+      if (!id) return;
+      setPlayers((prev) => {
+        const existing = prev[id];
+        if (!existing) return prev;
+        return { ...prev, [id]: { ...existing, voiceActive: Boolean(active) } };
+      });
+      if (!active) closePeer(id);
+    };
+
+    const onVoiceSignal = async ({ from, type, sdp, candidate }) => {
+      if (!voiceJoinedRef.current || !from) return;
+
       try {
-        const audio = new Audio(audioData);
-        audio.play().catch(() => {});
+        if (type === 'offer' && sdp) {
+          const pc = createPeerConnection(from);
+          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await flushPendingIce(from, pc);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          if (!voiceJoinedRef.current) return;
+          socket.emit('voiceSignal', {
+            to: from,
+            type: 'answer',
+            sdp: { type: answer.type, sdp: answer.sdp },
+          });
+        } else if (type === 'answer' && sdp) {
+          const pc = peersRef.current.get(from);
+          if (!pc) return;
+          await pc.setRemoteDescription(new RTCSessionDescription(sdp));
+          await flushPendingIce(from, pc);
+        } else if (type === 'ice' && candidate) {
+          const pc = peersRef.current.get(from);
+          if (pc && pc.remoteDescription) {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } else {
+            let queue = pendingIceRef.current.get(from);
+            if (!queue) {
+              queue = [];
+              pendingIceRef.current.set(from, queue);
+            }
+            if (queue.length < 100) queue.push(candidate);
+          }
+        }
       } catch {
-        // Ignore playback errors (e.g. autoplay policy)
+        // Ignore transient signaling race errors
       }
     };
 
@@ -604,11 +856,13 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
     socket.io.on('reconnect_failed', onReconnectFailed);
     socket.on('stateUpdate', setPlayers);
     socket.on('playerJoined', onPlayerJoined);
+    socket.on('playerUpdated', onPlayerUpdated);
     socket.on('playerMoved', onPlayerMoved);
     socket.on('playerLeft', onPlayerLeft);
     socket.on('roomsUpdate', setRooms);
     socket.on('chatMessage', onChatMessage);
-    socket.on('voiceMessage', onVoiceMessage);
+    socket.on('voiceState', onVoiceState);
+    socket.on('voiceSignal', onVoiceSignal);
 
     if (socket.connected) {
       emitJoin();
@@ -625,13 +879,25 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
       socket.io.off('reconnect_failed', onReconnectFailed);
       socket.off('stateUpdate', setPlayers);
       socket.off('playerJoined', onPlayerJoined);
+      socket.off('playerUpdated', onPlayerUpdated);
       socket.off('playerMoved', onPlayerMoved);
       socket.off('playerLeft', onPlayerLeft);
       socket.off('roomsUpdate', setRooms);
       socket.off('chatMessage', onChatMessage);
-      socket.off('voiceMessage', onVoiceMessage);
+      socket.off('voiceState', onVoiceState);
+      socket.off('voiceSignal', onVoiceSignal);
     };
-  }, [myGuestId, username, avatarEmoji, showToastError]);
+  }, [
+    myGuestId,
+    authToken,
+    username,
+    avatarEmoji,
+    showToastError,
+    onAuthInvalid,
+    closePeer,
+    createPeerConnection,
+    flushPendingIce,
+  ]);
 
   // ── Sync server-side room membership with active room/range ──
   useEffect(() => {
@@ -825,67 +1091,55 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
     };
   }, [moveByMetres, emitMoveNow, emitMoveThrottled]);
 
-  // ── Voice chat (PTT with race-safe cancel & error feedback) ───
-  const startVoice = useCallback(async () => {
-    if (voiceActiveRef.current) return;
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      showVoiceError('Voice recording is not supported in this browser.');
+  // ── Live voice controls (join / mute / leave) ─────────────────
+  const joinVoice = useCallback(async () => {
+    if (voiceJoinedRef.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
+      const msg = 'Live voice is not supported in this browser (requires HTTPS).';
+      showVoiceError(msg);
+      showToastError(msg);
       return;
     }
-    voiceActiveRef.current = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      // Released before getUserMedia resolved — clean up immediately.
-      if (!voiceActiveRef.current) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      setVoicePermit(true);
-      const preferredMime = pickAudioMimeType();
-      const mr = new MediaRecorder(stream, preferredMime ? { mimeType: preferredMime } : undefined);
-      voiceChunks.current = [];
-      mr.addEventListener('dataavailable', (e) => {
-        if (e.data && e.data.size > 0) voiceChunks.current.push(e.data);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: false,
       });
-      mr.addEventListener('stop', () => {
-        const realMime = mr.mimeType || preferredMime || 'audio/webm';
-        const blob = new Blob(voiceChunks.current, { type: realMime });
-        voiceChunks.current = [];
-        stream.getTracks().forEach((t) => t.stop());
-        if (blob.size === 0) return;
-        const reader = new FileReader();
-        reader.onerror = () => showVoiceError('Failed to encode voice clip.');
-        reader.onloadend = () => {
-          if (typeof reader.result !== 'string') return;
-          socket.emit('voiceMessage', { audioData: reader.result }, (res) => {
-            if (res && !res.ok) {
-              const msg = res.error || 'Voice message failed.';
-              showVoiceError(msg);
-              showToastError(msg);
-            }
-          });
-        };
-        reader.readAsDataURL(blob);
-      });
-      mr.start();
-      mediaRecRef.current = mr;
-      setVoiceTalking(true);
+      localStreamRef.current = stream;
+      voiceJoinedRef.current = true;
+      setVoiceJoined(true);
+      setVoiceMuted(false);
       setVoiceError('');
+      socket.emit('voiceState', { active: true }, (res) => {
+        if (res && !res.ok) {
+          const msg = res.error || 'Could not join live voice.';
+          showVoiceError(msg);
+          showToastError(msg);
+          teardownVoice(false);
+        }
+      });
     } catch (err) {
-      voiceActiveRef.current = false;
-      setVoiceTalking(false);
-      showVoiceError(err?.name === 'NotAllowedError' ? 'Microphone access denied.' : 'Could not access microphone.');
+      const msg = describeMicError(err);
+      showVoiceError(msg);
+      showToastError(msg);
     }
-  }, [showVoiceError, showToastError]);
+  }, [showVoiceError, showToastError, teardownVoice]);
 
-  const stopVoice = useCallback(() => {
-    voiceActiveRef.current = false;
-    if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
-      mediaRecRef.current.stop();
-      mediaRecRef.current = null;
-    }
-    setVoiceTalking(false);
+  const toggleVoiceMute = useCallback(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    setVoiceMuted((prev) => {
+      const next = !prev;
+      for (const track of stream.getAudioTracks()) {
+        track.enabled = !next;
+      }
+      return next;
+    });
   }, []);
+
+  const leaveVoice = useCallback(() => {
+    teardownVoice(true);
+  }, [teardownVoice]);
 
   // ── Remote players (own player rendered separately) ───────────
   const remotePlayers = useMemo(() => {
@@ -1086,9 +1340,13 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
           connLabel={connLabel}
           username={username}
           avatarEmoji={avatarEmoji}
+          authUser={authUser}
+          onLogout={onLogout}
           hasNearby={hasNearby}
           activeRoom={activeRoom}
-          voiceTalking={voiceTalking}
+          voiceJoined={voiceJoined}
+          voiceMuted={voiceMuted}
+          voicePeerCount={voicePeerCount}
           voiceError={voiceError}
           viewMode={viewMode}
         />
@@ -1150,7 +1408,7 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
           messages={chatFilteredMessages}
           myId={myId}
           activeRoom={activeRoom}
-          canDeleteRoom={Boolean(activeRoom && myGuestId && activeRoom.creatorId === myGuestId)}
+          canDeleteRoom={Boolean(activeRoom && myOwnerId && activeRoom.creatorId === myOwnerId)}
           isSelectedRoom={Boolean(selectedRoom)}
           inRoomRange={inActiveRoomRange}
           roomRadiusM={ROOM_RADIUS_M}
@@ -1165,13 +1423,17 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
         <CreateRoomModal onConfirm={handleCreateRoom} onCancel={() => setPendingRoomPos(null)} />
       )}
 
-      {/* ── D-Pad + Voice ── */}
+      {/* Hidden container for remote WebRTC audio streams */}
+      <div ref={audioContainerRef} style={{ display: 'none' }} aria-hidden="true" />
+
+      {/* ── D-Pad + Live Voice ── */}
       <DPad
         getCtrlHandlers={getCtrlHandlers}
-        onStartVoice={startVoice}
-        onStopVoice={stopVoice}
-        voiceTalking={voiceTalking}
-        voicePermit={voicePermit}
+        voiceJoined={voiceJoined}
+        voiceMuted={voiceMuted}
+        onJoinVoice={joinVoice}
+        onToggleMute={toggleVoiceMute}
+        onLeaveVoice={leaveVoice}
       />
 
       {/* Global socket error toast */}
@@ -1183,11 +1445,11 @@ function MetaverseMapInner({ guestId, username, avatarEmoji }) {
         <span>{onlineCount} online</span>
         <span style={{ color: '#1e293b' }}>·</span>
         <span>{roomCount} room{roomCount !== 1 ? 's' : ''}</span>
-        {voiceTalking && (
+        {voiceJoined && (
           <>
             <span style={{ color: '#1e293b' }}>·</span>
-            <span style={{ color: '#f87171', display: 'flex', alignItems: 'center', gap: 4 }}>
-              <Icon.Mic /> On Air
+            <span style={{ color: voiceMuted ? '#fbbf24' : '#4ade80', display: 'flex', alignItems: 'center', gap: 4 }}>
+              <Icon.Mic /> {voiceMuted ? 'Muted' : `Live (${voicePeerCount})`}
             </span>
           </>
         )}

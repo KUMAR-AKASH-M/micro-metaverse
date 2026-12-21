@@ -3,10 +3,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  MAX_AUDIO_CHARS,
   MAX_NAME_LEN,
   MAX_ROOM_NAME_LEN,
   MAX_CHAT_LEN,
+  MAX_SDP_LEN,
   DEFAULT_EMOJI,
   haversine,
   isValidCoords,
@@ -19,17 +19,16 @@ const {
   validateCreateRoomPayload,
   validateRoomIdPayload,
   validateChatPayload,
-  validateVoicePayload,
+  validateVoiceStatePayload,
+  validateVoiceSignalPayload,
   canAcceptRoom,
   createRateLimiter,
 } = require('../src/helpers');
 
 test('haversine computes accurate distances', () => {
   assert.equal(haversine(31.2536, 75.7036, 31.2536, 75.7036), 0);
-  // ~111.19 km per degree latitude
   const dLat = haversine(0, 0, 1, 0);
   assert.ok(dLat > 111000 && dLat < 111400, `expected ~111.2km, got ${dLat}`);
-  // ~50m step north near LPU
   const dSmall = haversine(31.2536, 75.7036, 31.25405, 75.7036);
   assert.ok(dSmall > 45 && dSmall < 55, `expected ~50m, got ${dSmall}`);
 });
@@ -54,7 +53,7 @@ test('validateGuestId enforces safe identifier format', () => {
   }
 });
 
-test('validateJoinPayload handles malformed inputs and trims/caps fields', () => {
+test('validateJoinPayload handles guest, token, and malformed inputs', () => {
   const validGuestId = 'guest-alice-1234';
   for (const bad of [
     null,
@@ -69,11 +68,18 @@ test('validateJoinPayload handles malformed inputs and trims/caps fields', () =>
   ]) {
     assert.equal(validateJoinPayload(bad).ok, false);
   }
+
   const okDefault = validateJoinPayload({ lat: 31.25, lng: 75.7, name: '   ', emoji: '', guestId: validGuestId });
   assert.equal(okDefault.ok, true);
   assert.equal(okDefault.value.name, 'Anonymous');
   assert.equal(okDefault.value.emoji, DEFAULT_EMOJI);
   assert.equal(okDefault.value.guestId, validGuestId);
+  assert.equal(okDefault.value.token, null);
+
+  const okToken = validateJoinPayload({ lat: 31.25, lng: 75.7, token: 'header.payload.sig' });
+  assert.equal(okToken.ok, true);
+  assert.equal(okToken.value.token, 'header.payload.sig');
+  assert.equal(okToken.value.guestId, null);
 
   const okLong = validateJoinPayload({
     lat: 31.25,
@@ -87,7 +93,7 @@ test('validateJoinPayload handles malformed inputs and trims/caps fields', () =>
   assert.equal(okLong.value.emoji, '🚀');
 });
 
-test('toPublicPlayer strips private guestId', () => {
+test('toPublicPlayer strips private fields and includes voiceActive', () => {
   const pub = toPublicPlayer({
     lat: 31.25,
     lng: 75.7,
@@ -95,9 +101,14 @@ test('toPublicPlayer strips private guestId', () => {
     emoji: '🚀',
     bearing: 45,
     isMoving: true,
+    voiceActive: true,
     guestId: 'secret-guest-id',
+    userId: 'secret-user-id',
+    ownerId: 'secret-owner-id',
   });
   assert.equal('guestId' in pub, false);
+  assert.equal('userId' in pub, false);
+  assert.equal('ownerId' in pub, false);
   assert.deepEqual(pub, {
     lat: 31.25,
     lng: 75.7,
@@ -105,6 +116,7 @@ test('toPublicPlayer strips private guestId', () => {
     emoji: '🚀',
     bearing: 45,
     isMoving: true,
+    voiceActive: true,
   });
 });
 
@@ -160,19 +172,46 @@ test('validateChatPayload validates text and roomId', () => {
   assert.equal(okRoom.value.roomId, 'abc');
 });
 
-test('validateVoicePayload enforces data:audio/ prefix and size cap', () => {
-  assert.equal(validateVoicePayload(null).ok, false);
-  assert.equal(validateVoicePayload({ audioData: 123 }).ok, false);
-  assert.equal(validateVoicePayload({ audioData: '' }).ok, false);
-  assert.equal(validateVoicePayload({ audioData: 'data:text/html;base64,AAAA' }).ok, false);
+test('validateVoiceStatePayload requires boolean active flag', () => {
+  assert.equal(validateVoiceStatePayload(null).ok, false);
+  assert.equal(validateVoiceStatePayload({ active: 'true' }).ok, false);
+  assert.deepEqual(validateVoiceStatePayload({ active: true }), { ok: true, value: { active: true } });
+  assert.deepEqual(validateVoiceStatePayload({ active: false }), { ok: true, value: { active: false } });
+});
+
+test('validateVoiceSignalPayload validates offer, answer, and ice messages', () => {
+  assert.equal(validateVoiceSignalPayload(null).ok, false);
+  assert.equal(validateVoiceSignalPayload({ to: '', type: 'offer', sdp: { type: 'offer', sdp: 'v=0' } }).ok, false);
+  assert.equal(validateVoiceSignalPayload({ to: 'peer1', type: 'offer', sdp: { type: 'answer', sdp: 'v=0' } }).ok, false);
   assert.equal(
-    validateVoicePayload({ audioData: `data:audio/webm;base64,${'A'.repeat(MAX_AUDIO_CHARS)}` }).ok,
+    validateVoiceSignalPayload({ to: 'peer1', type: 'offer', sdp: { type: 'offer', sdp: 'x'.repeat(MAX_SDP_LEN + 1) } }).ok,
     false
   );
-  assert.equal(
-    validateVoicePayload({ audioData: 'data:audio/webm;base64,AAAA' }).ok,
-    true
+  assert.deepEqual(
+    validateVoiceSignalPayload({ to: 'peer1', type: 'offer', sdp: { type: 'offer', sdp: 'v=0\r\n' } }),
+    { ok: true, value: { to: 'peer1', type: 'offer', sdp: { type: 'offer', sdp: 'v=0\r\n' } } }
   );
+  assert.deepEqual(
+    validateVoiceSignalPayload({ to: 'peer1', type: 'answer', sdp: { type: 'answer', sdp: 'v=0\r\n' } }),
+    { ok: true, value: { to: 'peer1', type: 'answer', sdp: { type: 'answer', sdp: 'v=0\r\n' } } }
+  );
+  assert.deepEqual(
+    validateVoiceSignalPayload({
+      to: 'peer1',
+      type: 'ice',
+      candidate: { candidate: 'candidate:1', sdpMid: '0', sdpMLineIndex: 0, extraIgnored: true },
+    }),
+    {
+      ok: true,
+      value: {
+        to: 'peer1',
+        type: 'ice',
+        candidate: { candidate: 'candidate:1', sdpMid: '0', sdpMLineIndex: 0 },
+      },
+    }
+  );
+  assert.equal(validateVoiceSignalPayload({ to: 'peer1', type: 'ice', candidate: { foo: 'bar' } }).ok, false);
+  assert.equal(validateVoiceSignalPayload({ to: 'peer1', type: 'unknown' }).ok, false);
 });
 
 test('serializeMap and roomChannel produce expected formats', () => {
@@ -191,7 +230,7 @@ test('canAcceptRoom enforces per-user and total caps', () => {
   assert.equal(canAcceptRoom(rooms, 'u2', 5, 2).ok, false);
 });
 
-test('createRateLimiter throttles per socket/event and clears on disconnect', () => {
+test('createRateLimiter throttles per socket/event and window limits', () => {
   let now = 1000;
   const limiter = createRateLimiter(() => now);
   assert.equal(limiter.allow('s1', 'chatMessage', 300), true);
@@ -199,6 +238,13 @@ test('createRateLimiter throttles per socket/event and clears on disconnect', ()
   assert.equal(limiter.allow('s2', 'chatMessage', 300), true);
   now = 1350;
   assert.equal(limiter.allow('s1', 'chatMessage', 300), true);
+
+  assert.equal(limiter.allowWindow('s1', 'voiceSignal', 1000, 2), true);
+  assert.equal(limiter.allowWindow('s1', 'voiceSignal', 1000, 2), true);
+  assert.equal(limiter.allowWindow('s1', 'voiceSignal', 1000, 2), false);
+  now = 2500;
+  assert.equal(limiter.allowWindow('s1', 'voiceSignal', 1000, 2), true);
+
   limiter.clear('s1');
   assert.equal(limiter.allow('s1', 'chatMessage', 300), true);
 });

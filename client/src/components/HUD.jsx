@@ -1,6 +1,6 @@
 // client/src/components/HUD.jsx
 import React from 'react';
-import { Globe, MapPin, Users, House, Mic } from 'lucide-react';
+import { Globe, MapPin, Users, House, Mic, MicOff, LogOut } from 'lucide-react';
 
 export default function HUD({
   locationShortName,
@@ -11,9 +11,13 @@ export default function HUD({
   connLabel,
   username,
   avatarEmoji,
+  authUser,
+  onLogout,
   hasNearby,
   activeRoom,
-  voiceTalking,
+  voiceJoined,
+  voiceMuted,
+  voicePeerCount = 0,
   voiceError,
   viewMode,
 }) {
@@ -51,8 +55,33 @@ export default function HUD({
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.06)', flexWrap: 'wrap' }}>
           <div style={{ width: 6, height: 6, borderRadius: '50%', background: connDotColor, flexShrink: 0 }} title={connLabel} />
           <span style={{ fontSize: 12 }}>{avatarEmoji}</span>
-          <span style={{ fontSize: 11.5, fontWeight: 500, color: '#94a3b8' }}>{username}</span>
+          <span style={{ fontSize: 11.5, fontWeight: 500, color: authUser ? '#e2e8f0' : '#94a3b8' }}>
+            {username}
+          </span>
+          {authUser ? (
+            <span style={{ fontSize: 9.5, color: '#4ade80', background: 'rgba(34,197,94,0.1)', border: '1px solid rgba(34,197,94,0.25)', borderRadius: 4, padding: '1px 5px' }}>
+              Google
+            </span>
+          ) : (
+            <span style={{ fontSize: 9.5, color: '#64748b' }}>Guest</span>
+          )}
           <span style={{ marginLeft: 'auto', fontSize: 10, color: connDotColor, fontWeight: 500 }}>{connLabel}</span>
+          {authUser && onLogout && (
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Sign out"
+              aria-label="Sign out"
+              style={{
+                background: 'none', border: 'none', color: '#64748b',
+                cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4,
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = '#e2e8f0'; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = '#64748b'; }}
+            >
+              <LogOut size={12} />
+            </button>
+          )}
         </div>
         <div className="mm-hud-meta">
           {hasNearby && (
@@ -65,9 +94,13 @@ export default function HUD({
               <House size={14} />{activeRoom.name}
             </div>
           )}
-          {voiceTalking && (
-            <div style={{ marginTop: 4, fontSize: 10.5, color: '#f87171', display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Mic size={14} />Transmitting voice…
+          {voiceJoined && (
+            <div style={{ marginTop: 4, fontSize: 10.5, color: voiceMuted ? '#fbbf24' : '#4ade80', display: 'flex', alignItems: 'center', gap: 5 }}>
+              {voiceMuted ? <MicOff size={13} /> : <Mic size={13} />}
+              <span>
+                {voiceMuted ? 'Voice muted' : 'Voice live'}
+                {voicePeerCount > 0 ? ` · ${voicePeerCount} peer${voicePeerCount === 1 ? '' : 's'}` : ''}
+              </span>
             </div>
           )}
           {voiceError && (

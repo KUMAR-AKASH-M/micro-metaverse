@@ -1,7 +1,7 @@
 // client/src/components/DPad.jsx
 import React, { useState } from 'react';
 import {
-  ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Mic, MicOff,
+  ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Mic, MicOff, PhoneOff,
 } from 'lucide-react';
 
 function DPadBtn({ icon, label, handlers }) {
@@ -42,58 +42,89 @@ function DPadBtn({ icon, label, handlers }) {
   );
 }
 
-function MicButton({ onStart, onStop, talking, permitted }) {
-  const stop = (e) => {
-    if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
-      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    }
-    onStop();
-  };
-  return (
-    <div style={{ position: 'relative', width: 44, height: 44 }}>
-      {talking && (
-        <span style={{
-          position: 'absolute', inset: -4, borderRadius: 14,
-          border: '2px solid rgba(239,68,68,0.5)',
-          animation: 'pulse-ring 1.2s ease-out infinite',
-          pointerEvents: 'none',
-        }} />
-      )}
+function VoiceControls({ voiceJoined, voiceMuted, onJoinVoice, onToggleMute, onLeaveVoice }) {
+  if (!voiceJoined) {
+    return (
       <button
         type="button"
         className="mm-touch-btn mm-mic-btn"
-        aria-label={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
-          onStart();
-        }}
-        onPointerUp={stop}
-        onPointerCancel={stop}
-        onLostPointerCapture={() => onStop()}
-        onContextMenu={(e) => e.preventDefault()}
-        title={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
+        aria-label="Join live voice"
+        title="Join live voice (80m proximity)"
+        onClick={onJoinVoice}
         style={{
-          width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: talking
-            ? 'rgba(239,68,68,0.25)'
-            : 'rgba(10,14,26,0.85)',
+          height: 40, padding: '0 12px',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+          background: 'rgba(10,14,26,0.85)',
           backdropFilter: 'blur(10px)',
-          border: `1px solid ${talking ? 'rgba(239,68,68,0.7)' : 'rgba(255,255,255,0.12)'}`,
+          border: '1px solid rgba(255,255,255,0.12)',
           borderRadius: 10,
-          color: talking ? '#fca5a5' : '#94a3b8',
+          color: '#cbd5e1',
+          fontFamily: "'Inter', sans-serif",
+          fontSize: 11.5, fontWeight: 500,
           cursor: 'pointer', transition: 'all 0.12s ease',
-          boxShadow: talking ? '0 0 14px rgba(239,68,68,0.35)' : '0 2px 8px rgba(0,0,0,0.35)',
-          position: 'relative',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+          whiteSpace: 'nowrap',
         }}
       >
-        {talking ? <Mic size={16} /> : <MicOff size={16} />}
+        <Mic size={14} /> Join voice
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <button
+        type="button"
+        className="mm-touch-btn mm-mic-btn"
+        aria-label={voiceMuted ? 'Unmute microphone' : 'Mute microphone'}
+        title={voiceMuted ? 'Unmute microphone' : 'Mute microphone'}
+        onClick={onToggleMute}
+        style={{
+          width: 44, height: 40,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: voiceMuted ? 'rgba(245,158,11,0.2)' : 'rgba(34,197,94,0.2)',
+          backdropFilter: 'blur(10px)',
+          border: `1px solid ${voiceMuted ? 'rgba(245,158,11,0.6)' : 'rgba(34,197,94,0.6)'}`,
+          borderRadius: 10,
+          color: voiceMuted ? '#fcd34d' : '#86efac',
+          cursor: 'pointer', transition: 'all 0.12s ease',
+          boxShadow: voiceMuted ? '0 2px 8px rgba(0,0,0,0.35)' : '0 0 12px rgba(34,197,94,0.25)',
+        }}
+      >
+        {voiceMuted ? <MicOff size={15} /> : <Mic size={15} />}
+      </button>
+      <button
+        type="button"
+        className="mm-touch-btn mm-mic-btn"
+        aria-label="Leave live voice"
+        title="Leave live voice"
+        onClick={onLeaveVoice}
+        style={{
+          width: 44, height: 40,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: 'rgba(239,68,68,0.2)',
+          backdropFilter: 'blur(10px)',
+          border: '1px solid rgba(239,68,68,0.6)',
+          borderRadius: 10,
+          color: '#fca5a5',
+          cursor: 'pointer', transition: 'all 0.12s ease',
+          boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
+        }}
+      >
+        <PhoneOff size={15} />
       </button>
     </div>
   );
 }
 
-export default function DPad({ getCtrlHandlers, onStartVoice, onStopVoice, voiceTalking, voicePermit }) {
+export default function DPad({
+  getCtrlHandlers,
+  voiceJoined,
+  voiceMuted,
+  onJoinVoice,
+  onToggleMute,
+  onLeaveVoice,
+}) {
   return (
     <div className="mm-controls-cluster">
       <div className="mm-dpad-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 44px)', gridTemplateRows: 'repeat(2, 44px)', gap: 5, marginBottom: 8 }}>
@@ -105,7 +136,13 @@ export default function DPad({ getCtrlHandlers, onStartVoice, onStopVoice, voice
         <DPadBtn icon={<ArrowRight size={16} strokeWidth={2.5} />} label="Right" handlers={getCtrlHandlers('d')} />
       </div>
       <div style={{ display: 'flex', justifyContent: 'center' }}>
-        <MicButton onStart={onStartVoice} onStop={onStopVoice} talking={voiceTalking} permitted={voicePermit} />
+        <VoiceControls
+          voiceJoined={voiceJoined}
+          voiceMuted={voiceMuted}
+          onJoinVoice={onJoinVoice}
+          onToggleMute={onToggleMute}
+          onLeaveVoice={onLeaveVoice}
+        />
       </div>
     </div>
   );

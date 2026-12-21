@@ -1,11 +1,11 @@
 // server/src/store.js
-// Disk-backed JSON room persistence with atomic writes (tmp + rename),
-// debounced saves, and TTL expiration.
+// SQLite-backed room persistence using node:sqlite (app.db),
+// with one-time migration from legacy rooms.json and TTL expiration.
 
 const fs = require('fs');
 const path = require('path');
+const { DEFAULT_DATA_DIR, DB_FILENAME, openDatabase } = require('./db');
 
-const DEFAULT_DATA_DIR = path.join(__dirname, '..', 'data');
 const ROOMS_FILENAME = 'rooms.json';
 const ROOM_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const DEFAULT_DEBOUNCE_MS = 250;
@@ -36,7 +36,10 @@ function isValidStoredRoom(room) {
 function pruneExpiredRooms(roomsMap, now = Date.now(), ttlMs = ROOM_TTL_MS) {
   let pruned = 0;
   for (const [id, room] of roomsMap.entries()) {
-    if (now - room.createdAt >= ttlMs) {
+    const expiresAt = typeof room.expiresAt === 'number' && Number.isFinite(room.expiresAt)
+      ? room.expiresAt
+      : room.createdAt + ttlMs;
+    if (now >= expiresAt) {
       roomsMap.delete(id);
       pruned += 1;
     }
@@ -44,58 +47,61 @@ function pruneExpiredRooms(roomsMap, now = Date.now(), ttlMs = ROOM_TTL_MS) {
   return pruned;
 }
 
+function rowToRoom(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    lat: row.lat,
+    lng: row.lng,
+    creatorId: row.creator_id,
+    createdAt: row.created_at,
+    expiresAt: row.expires_at,
+  };
+}
+
 function createRoomStore({
   dataDir = process.env.DATA_DIR || DEFAULT_DATA_DIR,
-  debounceMs = DEFAULT_DEBOUNCE_MS,
+  db: externalDb = null,
   ttlMs = ROOM_TTL_MS,
   logger = null,
   nowFn = () => Date.now(),
 } = {}) {
-  const filePath = path.join(dataDir, ROOMS_FILENAME);
-  let saveTimer = null;
-  let pendingWrite = null;
-  let dirty = false;
+  const ownsDb = !externalDb;
+  const opened = ownsDb ? openDatabase({ dataDir }) : null;
+  const db = externalDb || opened.db;
+  const filePath = path.join(dataDir, DB_FILENAME);
+  const legacyJsonPath = path.join(dataDir, ROOMS_FILENAME);
+  let closed = false;
 
-  function ensureDirSync() {
-    fs.mkdirSync(dataDir, { recursive: true });
-  }
+  const insertStmt = db.prepare(`
+    INSERT OR IGNORE INTO rooms (id, name, lat, lng, creator_id, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const upsertStmt = db.prepare(`
+    INSERT OR REPLACE INTO rooms (id, name, lat, lng, creator_id, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const deleteStmt = db.prepare('DELETE FROM rooms WHERE id = ?');
+  const deleteExpiredStmt = db.prepare('DELETE FROM rooms WHERE expires_at <= ?');
+  const selectAllStmt = db.prepare('SELECT id, name, lat, lng, creator_id, created_at, expires_at FROM rooms');
 
-  function serializeRooms(roomsMap) {
-    return JSON.stringify(
-      {
-        version: 1,
-        savedAt: nowFn(),
-        rooms: Array.from(roomsMap.values()),
-      },
-      null,
-      2
-    );
-  }
+  function migrateLegacyRoomsJson() {
+    if (!fs.existsSync(legacyJsonPath)) return;
 
-  function makeTempPath() {
-    const rand = Math.random().toString(36).slice(2, 10);
-    return `${filePath}.${process.pid}.${nowFn()}.${rand}.tmp`;
-  }
-
-  function load() {
-    const rooms = new Map();
     let raw;
     try {
-      raw = fs.readFileSync(filePath, 'utf8');
+      raw = fs.readFileSync(legacyJsonPath, 'utf8');
     } catch (err) {
-      if (err.code === 'ENOENT') {
-        return rooms;
-      }
-      logger?.error('rooms_load_failed', { filePath, error: err.message });
-      return rooms;
+      logger?.error('rooms_json_migration_read_failed', { filePath: legacyJsonPath, error: err.message });
+      return;
     }
 
     let parsed;
     try {
       parsed = JSON.parse(raw);
     } catch (err) {
-      logger?.error('rooms_parse_failed', { filePath, error: err.message });
-      return rooms;
+      logger?.error('rooms_json_migration_parse_failed', { filePath: legacyJsonPath, error: err.message });
+      return;
     }
 
     const list = Array.isArray(parsed)
@@ -105,152 +111,186 @@ function createRoomStore({
         : [];
 
     const now = nowFn();
+    let migrated = 0;
     let droppedInvalid = 0;
     let droppedExpired = 0;
 
-    for (const room of list) {
-      if (!isValidStoredRoom(room)) {
-        droppedInvalid += 1;
-        continue;
+    db.exec('BEGIN');
+    try {
+      for (const room of list) {
+        if (!isValidStoredRoom(room)) {
+          droppedInvalid += 1;
+          continue;
+        }
+        const expiresAt = typeof room.expiresAt === 'number' && Number.isFinite(room.expiresAt)
+          ? room.expiresAt
+          : room.createdAt + ttlMs;
+        if (now >= expiresAt) {
+          droppedExpired += 1;
+          continue;
+        }
+        const info = insertStmt.run(
+          room.id,
+          room.name,
+          room.lat,
+          room.lng,
+          room.creatorId,
+          room.createdAt,
+          expiresAt
+        );
+        if (info.changes > 0) migrated += 1;
       }
-      if (now - room.createdAt >= ttlMs) {
-        droppedExpired += 1;
-        continue;
-      }
-      rooms.set(room.id, {
-        id: room.id,
-        name: room.name,
-        lat: room.lat,
-        lng: room.lng,
-        creatorId: room.creatorId,
-        createdAt: room.createdAt,
-      });
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      logger?.error('rooms_json_migration_failed', { filePath: legacyJsonPath, error: err.message });
+      return;
     }
 
-    if (droppedInvalid > 0 || droppedExpired > 0) {
-      logger?.info('rooms_pruned_on_load', {
-        loaded: rooms.size,
-        droppedExpired,
-        droppedInvalid,
-      });
+    const backupPath = `${legacyJsonPath}.migrated`;
+    try {
+      fs.renameSync(legacyJsonPath, backupPath);
+    } catch (err) {
+      logger?.warn('rooms_json_backup_rename_failed', { from: legacyJsonPath, to: backupPath, error: err.message });
+    }
+
+    logger?.info('rooms_migrated_from_json', {
+      migrated,
+      droppedExpired,
+      droppedInvalid,
+      backupPath,
+    });
+  }
+
+  function load() {
+    if (closed) return new Map();
+    migrateLegacyRoomsJson();
+
+    const now = nowFn();
+    const expiredInfo = deleteExpiredStmt.run(now);
+    if (expiredInfo.changes > 0) {
+      logger?.info('rooms_pruned_on_load', { droppedExpired: expiredInfo.changes });
+    }
+
+    const rows = selectAllStmt.all();
+    const rooms = new Map();
+    for (const row of rows) {
+      const room = rowToRoom(row);
+      if (isValidStoredRoom(room)) {
+        rooms.set(room.id, room);
+      }
     }
     return rooms;
   }
 
-  async function writeAtomic(roomsMap) {
-    await fs.promises.mkdir(dataDir, { recursive: true });
-    pruneExpiredRooms(roomsMap, nowFn(), ttlMs);
-    const tmpPath = makeTempPath();
-    const payload = serializeRooms(roomsMap);
-    try {
-      await fs.promises.writeFile(tmpPath, payload, 'utf8');
-      await fs.promises.rename(tmpPath, filePath);
-    } catch (err) {
-      try {
-        await fs.promises.unlink(tmpPath);
-      } catch {
-        // Ignore cleanup failure
-      }
-      throw err;
-    }
+  function saveRoom(room) {
+    if (closed) return;
+    const expiresAt = typeof room.expiresAt === 'number' && Number.isFinite(room.expiresAt)
+      ? room.expiresAt
+      : room.createdAt + ttlMs;
+    upsertStmt.run(
+      room.id,
+      room.name,
+      room.lat,
+      room.lng,
+      room.creatorId,
+      room.createdAt,
+      expiresAt
+    );
   }
 
-  function writeAtomicSync(roomsMap) {
-    ensureDirSync();
-    pruneExpiredRooms(roomsMap, nowFn(), ttlMs);
-    const tmpPath = makeTempPath();
-    const payload = serializeRooms(roomsMap);
-    try {
-      fs.writeFileSync(tmpPath, payload, 'utf8');
-      fs.renameSync(tmpPath, filePath);
-    } catch (err) {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // Ignore cleanup failure
-      }
-      throw err;
-    }
+  function deleteRoom(roomId) {
+    if (closed) return;
+    deleteStmt.run(roomId);
   }
 
-  function cancelTimer() {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
+  function syncMap(roomsMap) {
+    if (closed || !roomsMap) return;
+    const now = nowFn();
+    pruneExpiredRooms(roomsMap, now, ttlMs);
+
+    db.exec('BEGIN');
+    try {
+      const existingRows = selectAllStmt.all();
+      for (const row of existingRows) {
+        if (!roomsMap.has(row.id)) {
+          deleteStmt.run(row.id);
+        }
+      }
+      for (const room of roomsMap.values()) {
+        const expiresAt = typeof room.expiresAt === 'number' && Number.isFinite(room.expiresAt)
+          ? room.expiresAt
+          : room.createdAt + ttlMs;
+        if (now >= expiresAt) {
+          roomsMap.delete(room.id);
+          deleteStmt.run(room.id);
+          continue;
+        }
+        upsertStmt.run(
+          room.id,
+          room.name,
+          room.lat,
+          room.lng,
+          room.creatorId,
+          room.createdAt,
+          expiresAt
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+      logger?.error('rooms_sync_failed', { filePath, error: err.message });
+      throw err;
     }
   }
 
   function scheduleSave(roomsMap) {
-    dirty = true;
-    cancelTimer();
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      if (!dirty) return;
-      dirty = false;
-      pendingWrite = writeAtomic(roomsMap)
-        .then(() => {
-          logger?.debug('rooms_saved', { count: roomsMap.size, filePath });
-        })
-        .catch((err) => {
-          dirty = true;
-          logger?.error('rooms_save_failed', { filePath, error: err.message });
-        })
-        .finally(() => {
-          pendingWrite = null;
-        });
-    }, debounceMs);
-    if (typeof saveTimer.unref === 'function') saveTimer.unref();
+    // SQLite writes are fast and synchronous; persist immediately for durability.
+    syncMap(roomsMap);
   }
 
   async function flush(roomsMap) {
-    cancelTimer();
-    if (pendingWrite) {
-      try {
-        await pendingWrite;
-      } catch {
-        // Will retry below if dirty
-      }
-    }
-    if (!dirty) return;
-    dirty = false;
-    try {
-      await writeAtomic(roomsMap);
-      logger?.debug('rooms_flushed', { count: roomsMap.size, filePath });
-    } catch (err) {
-      dirty = true;
-      logger?.error('rooms_flush_failed', { filePath, error: err.message });
-      throw err;
-    }
+    syncMap(roomsMap);
   }
 
   function flushSync(roomsMap) {
-    cancelTimer();
-    if (!dirty) return;
-    dirty = false;
-    try {
-      writeAtomicSync(roomsMap);
-      logger?.debug('rooms_flushed_sync', { count: roomsMap.size, filePath });
-    } catch (err) {
-      dirty = true;
-      logger?.error('rooms_flush_sync_failed', { filePath, error: err.message });
-      throw err;
+    syncMap(roomsMap);
+  }
+
+  function pruneExpired(roomsMap) {
+    if (closed) return 0;
+    const now = nowFn();
+    const mapPruned = roomsMap ? pruneExpiredRooms(roomsMap, now, ttlMs) : 0;
+    const dbInfo = deleteExpiredStmt.run(now);
+    return Math.max(mapPruned, dbInfo.changes);
+  }
+
+  function close() {
+    if (ownsDb && !closed) {
+      closed = true;
+      db.close();
     }
   }
 
   return {
     dataDir,
     filePath,
+    db,
     ttlMs,
     load,
+    saveRoom,
+    deleteRoom,
     scheduleSave,
     flush,
     flushSync,
-    pruneExpired: (roomsMap) => pruneExpiredRooms(roomsMap, nowFn(), ttlMs),
+    pruneExpired,
+    close,
   };
 }
 
 module.exports = {
   DEFAULT_DATA_DIR,
+  DB_FILENAME,
   ROOMS_FILENAME,
   ROOM_TTL_MS,
   DEFAULT_DEBOUNCE_MS,

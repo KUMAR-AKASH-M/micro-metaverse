@@ -1,10 +1,21 @@
 // client/src/App.jsx
-import React, { useState, Suspense, lazy } from 'react';
+import React, { useCallback, useEffect, useState, Suspense, lazy } from 'react';
 import './index.css';
 import ErrorBoundary from './components/ErrorBoundary';
 import HomePage from './components/HomePage';
 import UsernameEntry from './components/UsernameEntry';
 import { getOrCreateIdentity, DEFAULT_AVATAR_EMOJI } from './lib/identity';
+import {
+  loadAuthToken,
+  saveAuthToken,
+  clearAuthToken,
+  loginWithGoogle,
+  fetchMe,
+  updateProfile,
+} from './lib/auth';
+
+const SERVER_URL = import.meta.env.VITE_SERVER_URL || (import.meta.env.DEV ? 'http://localhost:3001' : '');
+const GOOGLE_CLIENT_ID = (import.meta.env.VITE_GOOGLE_CLIENT_ID || '').trim();
 
 const MetaverseMap = lazy(() => import('./components/Map'));
 
@@ -33,8 +44,80 @@ export default function App() {
   const [identity, setIdentity] = useState(() =>
     getOrCreateIdentity(typeof window !== 'undefined' ? window.localStorage : null)
   );
+  const [authToken, setAuthToken] = useState(() =>
+    loadAuthToken(typeof window !== 'undefined' ? window.localStorage : null)
+  );
+  const [authUser, setAuthUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(() => Boolean(authToken && SERVER_URL));
+  const [authError, setAuthError] = useState('');
+
+  // Validate stored token on mount to restore account session.
+  useEffect(() => {
+    if (!authToken || !SERVER_URL) return undefined;
+    let cancelled = false;
+    fetchMe(SERVER_URL, authToken)
+      .then(({ user }) => {
+        if (cancelled) return;
+        setAuthUser(user);
+        setAuthError('');
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err?.status === 401) {
+          clearAuthToken(typeof window !== 'undefined' ? window.localStorage : null);
+          setAuthToken('');
+          setAuthUser(null);
+          setAuthError('Your session expired. Please sign in again or continue as guest.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setAuthLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [authToken]);
 
   const handleEnterFromHome = () => setStage('username');
+
+  const handleGoogleCredential = useCallback(async (credential) => {
+    setAuthLoading(true);
+    setAuthError('');
+    try {
+      const { token, user } = await loginWithGoogle(SERVER_URL, credential);
+      saveAuthToken(typeof window !== 'undefined' ? window.localStorage : null, token);
+      setAuthToken(token);
+      setAuthUser(user);
+    } catch (err) {
+      setAuthError(err?.message || 'Google sign-in failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const handleGoogleError = useCallback((msg) => {
+    setAuthError(msg || 'Google sign-in failed.');
+  }, []);
+
+  const handleSaveAccountProfile = useCallback(async (updates) => {
+    if (!authToken) return null;
+    const { user } = await updateProfile(SERVER_URL, authToken, updates);
+    setAuthUser(user);
+    return user;
+  }, [authToken]);
+
+  const handleLogout = useCallback(() => {
+    clearAuthToken(typeof window !== 'undefined' ? window.localStorage : null);
+    setAuthToken('');
+    setAuthUser(null);
+    setAuthError('');
+    setStage('username');
+  }, []);
+
+  const handleAuthInvalid = useCallback((message) => {
+    clearAuthToken(typeof window !== 'undefined' ? window.localStorage : null);
+    setAuthToken('');
+    setAuthUser(null);
+    setAuthError(message || 'Session expired. Please sign in again or continue as guest.');
+  }, []);
 
   const handleConfirmName = (name, emoji) => {
     const saved = getOrCreateIdentity(
@@ -45,6 +128,9 @@ export default function App() {
     setStage('map');
   };
 
+  const activeName = authUser?.name || identity.name || 'Anonymous';
+  const activeEmoji = authUser?.emoji || identity.emoji || DEFAULT_AVATAR_EMOJI;
+
   return (
     <ErrorBoundary>
       <div className="mm-app-shell">
@@ -53,8 +139,17 @@ export default function App() {
         )}
         {stage === 'username' && (
           <UsernameEntry
+            key={authUser?.id || 'guest'}
             initialName={identity.name}
             initialEmoji={identity.emoji}
+            googleClientId={GOOGLE_CLIENT_ID}
+            authUser={authUser}
+            authLoading={authLoading}
+            authError={authError}
+            onGoogleCredential={handleGoogleCredential}
+            onGoogleError={handleGoogleError}
+            onLogout={handleLogout}
+            onSaveAccountProfile={handleSaveAccountProfile}
             onConfirm={handleConfirmName}
           />
         )}
@@ -63,8 +158,12 @@ export default function App() {
             <Suspense fallback={<MapFallback />}>
               <MetaverseMap
                 guestId={identity.guestId}
-                username={identity.name || 'Anonymous'}
-                avatarEmoji={identity.emoji || DEFAULT_AVATAR_EMOJI}
+                authToken={authToken}
+                authUser={authUser}
+                username={activeName}
+                avatarEmoji={activeEmoji}
+                onLogout={handleLogout}
+                onAuthInvalid={handleAuthInvalid}
               />
             </Suspense>
           </ErrorBoundary>
