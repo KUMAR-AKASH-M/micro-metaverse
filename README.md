@@ -16,13 +16,22 @@ the same spot.
 You need a Mapbox public token. It drives both the map and place search
 (Geocoding API); a standard public token includes geocoding.
 
-**Server** (port 3001, in-memory, no login):
+**Server** (port 3001, in-memory, no login, Node >= 20):
 
 ```bash
 cd server
 npm install
 npm start
 ```
+
+Optional `server/.env` (see `server/.env.example`):
+
+```bash
+PORT=3001
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:4173,http://127.0.0.1:5173,http://127.0.0.1:4173
+```
+
+Health check: `GET /health`. When `ALLOWED_ORIGINS` is unset, localhost Vite dev/preview origins are allowed by default.
 
 **Client:**
 
