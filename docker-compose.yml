@@ -5,6 +5,10 @@ services:
     environment:
       PORT: "${PORT:-3001}"
       ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}"
+      DATA_DIR: "/app/data"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    volumes:
+      - server_data:/app/data
     ports:
       - "${PORT:-3001}:${PORT:-3001}"
     restart: unless-stopped
@@ -20,3 +24,6 @@ services:
     depends_on:
       - server
     restart: unless-stopped
+
+volumes:
+  server_data:

@@ -12,6 +12,8 @@ const {
   isValidCoords,
   roomChannel,
   serializeMap,
+  toPublicPlayer,
+  validateGuestId,
   validateJoinPayload,
   validateMovePayload,
   validateCreateRoomPayload,
@@ -44,24 +46,66 @@ test('isValidCoords rejects non-finite and out-of-range values', () => {
   assert.equal(isValidCoords(null, 0), false);
 });
 
+test('validateGuestId enforces safe identifier format', () => {
+  assert.equal(validateGuestId('12345678-abcd-ef01-2345-6789abcdef01').ok, true);
+  assert.equal(validateGuestId('guest_abc-123').ok, true);
+  for (const bad of [null, undefined, '', 'short', 'bad spaces!!', 'a'.repeat(65), 123456789]) {
+    assert.equal(validateGuestId(bad).ok, false);
+  }
+});
+
 test('validateJoinPayload handles malformed inputs and trims/caps fields', () => {
-  for (const bad of [null, undefined, 'x', 42, [], { lat: 999, lng: 0 }, { lat: 0, lng: '0' }]) {
+  const validGuestId = 'guest-alice-1234';
+  for (const bad of [
+    null,
+    undefined,
+    'x',
+    42,
+    [],
+    { lat: 999, lng: 0, guestId: validGuestId },
+    { lat: 0, lng: '0', guestId: validGuestId },
+    { lat: 31.25, lng: 75.7, name: 'Alice' },
+    { lat: 31.25, lng: 75.7, name: 'Alice', guestId: 'bad!' },
+  ]) {
     assert.equal(validateJoinPayload(bad).ok, false);
   }
-  const okDefault = validateJoinPayload({ lat: 31.25, lng: 75.7, name: '   ', emoji: '' });
+  const okDefault = validateJoinPayload({ lat: 31.25, lng: 75.7, name: '   ', emoji: '', guestId: validGuestId });
   assert.equal(okDefault.ok, true);
   assert.equal(okDefault.value.name, 'Anonymous');
   assert.equal(okDefault.value.emoji, DEFAULT_EMOJI);
+  assert.equal(okDefault.value.guestId, validGuestId);
 
   const okLong = validateJoinPayload({
     lat: 31.25,
     lng: 75.7,
     name: `  ${'A'.repeat(50)}  `,
     emoji: '🚀',
+    guestId: validGuestId,
   });
   assert.equal(okLong.ok, true);
   assert.equal(okLong.value.name.length, MAX_NAME_LEN);
   assert.equal(okLong.value.emoji, '🚀');
+});
+
+test('toPublicPlayer strips private guestId', () => {
+  const pub = toPublicPlayer({
+    lat: 31.25,
+    lng: 75.7,
+    name: 'Alice',
+    emoji: '🚀',
+    bearing: 45,
+    isMoving: true,
+    guestId: 'secret-guest-id',
+  });
+  assert.equal('guestId' in pub, false);
+  assert.deepEqual(pub, {
+    lat: 31.25,
+    lng: 75.7,
+    name: 'Alice',
+    emoji: '🚀',
+    bearing: 45,
+    isMoving: true,
+  });
 });
 
 test('validateMovePayload guards against null, invalid coords, bearing, and isMoving', () => {

@@ -13,6 +13,11 @@ import 'mapbox-gl/dist/mapbox-gl.css';
 import { Canvas } from 'react-three-map';
 import Avatar from './Avatar';
 import LocationSearch from './LocationSearch';
+import ChatPanel from './ChatPanel';
+import DPad from './DPad';
+import HUD from './HUD';
+import ErrorToast from './ErrorToast';
+import { getOrCreateIdentity } from '../lib/identity';
 import {
   boundsFor,
   clampToArea,
@@ -63,9 +68,8 @@ function pickAudioMimeType() {
 }
 
 import {
-  Camera, Map, Plus, MessageSquare, MapPin, Users, X, Send,
-  Globe, House, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  Mic, MicOff, Trash2, ChevronDown, ChevronUp, AlertTriangle, WifiOff,
+  Camera, Map, Plus, MessageSquare, MapPin, X,
+  House, Mic, AlertTriangle, WifiOff,
 } from 'lucide-react';
 
 // Thin size-normalised wrappers so call-sites don't need to repeat size
@@ -75,20 +79,9 @@ const Icon = {
   Plus:          (p) => <Plus          size={14} {...p} />,
   MessageSquare: (p) => <MessageSquare size={14} {...p} />,
   MapPin:        (p) => <MapPin        size={14} {...p} />,
-  Users:         (p) => <Users         size={12} {...p} />,
   X:             (p) => <X             size={14} {...p} />,
-  Send:          (p) => <Send          size={14} {...p} />,
-  Globe:         (p) => <Globe         size={15} {...p} />,
   Home:          (p) => <House         size={16} {...p} />,
-  ArrowUp:       (p) => <ArrowUp       size={16} strokeWidth={2.5} {...p} />,
-  ArrowDown:     (p) => <ArrowDown     size={16} strokeWidth={2.5} {...p} />,
-  ArrowLeft:     (p) => <ArrowLeft     size={16} strokeWidth={2.5} {...p} />,
-  ArrowRight:    (p) => <ArrowRight    size={16} strokeWidth={2.5} {...p} />,
   Mic:           (p) => <Mic           size={16} {...p} />,
-  MicOff:        (p) => <MicOff        size={16} {...p} />,
-  Trash:         (p) => <Trash2        size={13} {...p} />,
-  ChevronDown:   (p) => <ChevronDown   size={14} {...p} />,
-  ChevronUp:     (p) => <ChevronUp     size={14} {...p} />,
   AlertTriangle: (p) => <AlertTriangle size={22} {...p} />,
   WifiOff:       (p) => <WifiOff       size={13} {...p} />,
 };
@@ -325,153 +318,6 @@ function RemotePlayer({ player }) {
   );
 }
 
-// ── Chat Panel ──────────────────────────────────────────────────
-function ChatPanel({
-  messages, myId, activeRoom, canDeleteRoom, isSelectedRoom,
-  inRoomRange, chatError, onSend, onDeleteRoom, onClearRoom, onClose,
-}) {
-  const [text, setText] = useState('');
-  const [collapsed, setCollapsed] = useState(false);
-  const bottomRef = useRef(null);
-  useEffect(() => {
-    if (!collapsed) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, collapsed]);
-  const sendDisabled = Boolean(activeRoom && !inRoomRange);
-  const send = () => {
-    if (sendDisabled) return;
-    const t = text.trim();
-    if (!t) return;
-    onSend(t);
-    setText('');
-  };
-
-  return (
-    <div className="mm-chat-panel">
-      <div style={{ padding: '11px 14px', borderBottom: collapsed ? 'none' : '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-        <button
-          type="button"
-          onClick={() => setCollapsed(c => !c)}
-          style={{
-            display: 'flex', alignItems: 'center', gap: 7, minWidth: 0, flex: 1,
-            background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left',
-          }}
-          title={collapsed ? 'Expand chat' : 'Collapse chat'}
-        >
-          <div style={{ color: activeRoom ? '#a78bfa' : '#64748b', flexShrink: 0, display: 'flex' }}><Icon.MessageSquare /></div>
-          <span style={{ fontSize: 12, fontWeight: 600, color: activeRoom ? '#c4b5fd' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {activeRoom ? activeRoom.name : 'Nearby'}
-          </span>
-          <div style={{ width: 5, height: 5, borderRadius: '50%', background: activeRoom && !inRoomRange ? '#f59e0b' : '#22c55e', marginLeft: 2, flexShrink: 0 }} />
-          {collapsed && messages.length > 0 && (
-            <span style={{ fontSize: 10, color: '#64748b', marginLeft: 4 }}>({messages.length})</span>
-          )}
-        </button>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-          {isSelectedRoom && (
-            <button onClick={onClearRoom} title="Back to nearby chat"
-              style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 5, color: '#94a3b8', cursor: 'pointer', fontSize: 10, padding: '2px 6px' }}>
-              Nearby
-            </button>
-          )}
-          {canDeleteRoom && (
-            <button onClick={() => onDeleteRoom(activeRoom.id)} title="Delete room"
-              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', display: 'flex', padding: 3, borderRadius: 4 }}
-              onMouseEnter={e => e.currentTarget.style.background = 'rgba(239,68,68,0.12)'}
-              onMouseLeave={e => e.currentTarget.style.background = 'none'}>
-              <Icon.Trash />
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={collapsed ? 'Expand chat' : 'Collapse chat'}
-            onClick={() => setCollapsed(c => !c)}
-            style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4 }}
-            onMouseEnter={e => e.currentTarget.style.color = '#cbd5e1'}
-            onMouseLeave={e => e.currentTarget.style.color = '#64748b'}
-          >
-            {collapsed ? <Icon.ChevronUp /> : <Icon.ChevronDown />}
-          </button>
-          <button onClick={onClose} aria-label="Close chat" style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4 }}
-            onMouseEnter={e => e.currentTarget.style.color = '#94a3b8'}
-            onMouseLeave={e => e.currentTarget.style.color = '#475569'}>
-            <Icon.X />
-          </button>
-        </div>
-      </div>
-      {!collapsed && (
-        <>
-          {activeRoom && !inRoomRange && (
-            <div style={{ padding: '6px 12px', background: 'rgba(245,158,11,0.1)', borderBottom: '1px solid rgba(245,158,11,0.2)', color: '#fcd34d', fontSize: 11 }}>
-              Move within {ROOM_RADIUS_M} m of this room to join and chat.
-            </div>
-          )}
-          {chatError && (
-            <div style={{ padding: '6px 12px', background: 'rgba(239,68,68,0.12)', borderBottom: '1px solid rgba(239,68,68,0.25)', color: '#fca5a5', fontSize: 11 }}>
-              {chatError}
-            </div>
-          )}
-          <div className="mm-chat-messages">
-            {messages.length === 0 && (
-              <p style={{ color: '#334155', fontSize: 12, textAlign: 'center', marginTop: 28, lineHeight: 1.6 }}>
-                {activeRoom ? 'Start the conversation.' : 'Get close to someone to chat.'}
-              </p>
-            )}
-            {messages.map((m, i) => {
-              const isOwn = m.senderId === myId;
-              return (
-                <div key={i} style={{ alignSelf: isOwn ? 'flex-end' : 'flex-start', maxWidth: '85%' }}>
-                  {!isOwn && (
-                    <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginBottom: 2, paddingLeft: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
-                      {m.senderEmoji && <span>{m.senderEmoji}</span>}
-                      <span>{m.senderName}</span>
-                    </div>
-                  )}
-                  <div style={{
-                    padding: '6px 10px',
-                    borderRadius: isOwn ? '10px 10px 2px 10px' : '10px 10px 10px 2px',
-                    fontSize: 12.5, lineHeight: 1.5,
-                    background: isOwn ? 'rgba(79,142,247,0.18)' : 'rgba(255,255,255,0.05)',
-                    border: `1px solid ${isOwn ? 'rgba(79,142,247,0.25)' : 'rgba(255,255,255,0.07)'}`,
-                    color: '#cbd5e1', wordBreak: 'break-word',
-                  }}>{m.text}</div>
-                </div>
-              );
-            })}
-            <div ref={bottomRef} />
-          </div>
-          <div style={{ display: 'flex', gap: 6, padding: '9px 12px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-            <input value={text} onChange={e => setText(e.target.value)}
-              disabled={sendDisabled}
-              onKeyDown={e => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), send())}
-              placeholder={sendDisabled ? 'Move closer to chat…' : 'Message…'}
-              style={{
-                flex: 1, minWidth: 0, background: 'rgba(255,255,255,0.04)',
-                border: '1px solid rgba(255,255,255,0.08)', borderRadius: 7,
-                color: '#e2e8f0', fontFamily: "'Inter', sans-serif",
-                fontSize: 12.5, padding: '7px 11px', outline: 'none',
-                opacity: sendDisabled ? 0.55 : 1,
-              }}
-              onFocus={e => e.target.style.borderColor = 'rgba(79,142,247,0.5)'}
-              onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'}
-            />
-            <button onClick={send} disabled={sendDisabled}
-              style={{
-                background: '#4f8ef7', border: 'none', borderRadius: 7, color: '#fff',
-                padding: '7px 11px', cursor: sendDisabled ? 'not-allowed' : 'pointer',
-                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                opacity: sendDisabled ? 0.45 : 1,
-              }}
-              onMouseEnter={e => !sendDisabled && (e.currentTarget.style.background = '#3b7ae3')}
-              onMouseLeave={e => !sendDisabled && (e.currentTarget.style.background = '#4f8ef7')}>
-              <Icon.Send />
-            </button>
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 // ── Create Room Modal ───────────────────────────────────────────
 function CreateRoomModal({ onConfirm, onCancel }) {
   const [name, setName] = useState('');
@@ -508,108 +354,19 @@ function CreateRoomModal({ onConfirm, onCancel }) {
   );
 }
 
-// ── D-Pad Button ────────────────────────────────────────────────
-function DPadBtn({ icon, label, handlers }) {
-  const [pressed, setPressed] = useState(false);
-  const release = (e) => {
-    setPressed(false);
-    if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
-      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    }
-    handlers.onPointerUp();
-  };
-  return (
-    <button
-      type="button"
-      className="mm-touch-btn mm-dpad-btn"
-      aria-label={label}
-      onPointerDown={(e) => {
-        e.preventDefault();
-        try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
-        setPressed(true);
-        handlers.onPointerDown(e);
-      }}
-      onPointerUp={release}
-      onPointerCancel={release}
-      onLostPointerCapture={() => { setPressed(false); handlers.onPointerCancel(); }}
-      onContextMenu={(e) => e.preventDefault()}
-      style={{
-        width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: pressed ? 'rgba(79,142,247,0.2)' : 'rgba(10,14,26,0.8)',
-        backdropFilter: 'blur(10px)',
-        border: `1px solid ${pressed ? 'rgba(79,142,247,0.5)' : 'rgba(255,255,255,0.1)'}`,
-        borderRadius: 10, color: pressed ? '#93c5fd' : '#94a3b8',
-        cursor: 'pointer', transition: 'all 0.1s ease',
-        transform: pressed ? 'scale(0.93)' : 'scale(1)',
-        boxShadow: '0 2px 8px rgba(0,0,0,0.35)',
-      }}
-    >{icon}</button>
-  );
-}
-
-// ── Voice mic push-to-talk button ───────────────────────────────
-function MicButton({ onStart, onStop, talking, permitted }) {
-  const stop = (e) => {
-    if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
-      try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    }
-    onStop();
-  };
-  return (
-    <div style={{ position: 'relative', width: 44, height: 44 }}>
-      {talking && (
-        <span style={{
-          position: 'absolute', inset: -4, borderRadius: 14,
-          border: '2px solid rgba(239,68,68,0.5)',
-          animation: 'pulse-ring 1.2s ease-out infinite',
-          pointerEvents: 'none',
-        }} />
-      )}
-      <button
-        type="button"
-        className="mm-touch-btn mm-mic-btn"
-        aria-label={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
-          onStart();
-        }}
-        onPointerUp={stop}
-        onPointerCancel={stop}
-        onLostPointerCapture={() => onStop()}
-        onContextMenu={(e) => e.preventDefault()}
-        title={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
-        style={{
-          width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
-          background: talking
-            ? 'rgba(239,68,68,0.25)'
-            : 'rgba(10,14,26,0.85)',
-          backdropFilter: 'blur(10px)',
-          border: `1px solid ${talking ? 'rgba(239,68,68,0.7)' : 'rgba(255,255,255,0.12)'}`,
-          borderRadius: 10,
-          color: talking ? '#fca5a5' : '#94a3b8',
-          cursor: 'pointer', transition: 'all 0.12s ease',
-          boxShadow: talking ? '0 0 14px rgba(239,68,68,0.35)' : '0 2px 8px rgba(0,0,0,0.35)',
-          position: 'relative',
-        }}
-      >
-        {talking ? <Icon.Mic /> : <Icon.MicOff />}
-      </button>
-    </div>
-  );
-}
-
 // ── Main Map Component ──────────────────────────────────────────
-export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
+export default function MetaverseMap({ guestId, username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
   if (!MAPBOX_TOKEN) {
     return <MissingTokenFallback />;
   }
-  return <MetaverseMapInner username={username} avatarEmoji={avatarEmoji} />;
+  return <MetaverseMapInner guestId={guestId} username={username} avatarEmoji={avatarEmoji} />;
 }
 
-function MetaverseMapInner({ username, avatarEmoji }) {
+function MetaverseMapInner({ guestId, username, avatarEmoji }) {
+  const [myGuestId]                       = useState(() => guestId || getOrCreateIdentity(window.localStorage).guestId);
   const [myId, setMyId]                   = useState(() => socket.id || null);
   const [connStatus, setConnStatus]       = useState(() => (socket.connected ? 'connected' : 'connecting'));
+  const [toastError, setToastError]       = useState('');
   const [players, setPlayers]             = useState({});
   // Current place — from the share link (?lat=&lng=&name=), the last
   // saved spot, or the LPU default. The map, bounds and avatar all
@@ -647,6 +404,7 @@ function MetaverseMapInner({ username, avatarEmoji }) {
   const voiceActiveRef                    = useRef(false);
   const voiceErrorTimerRef                = useRef(null);
   const chatErrorTimerRef                 = useRef(null);
+  const toastErrorTimerRef                = useRef(null);
   const copyTimerRef                      = useRef(null);
 
   const pressedKeysRef    = useRef(new Set());
@@ -661,6 +419,20 @@ function MetaverseMapInner({ username, avatarEmoji }) {
 
   useEffect(() => { myPosRef.current = myPos; }, [myPos]);
   useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
+
+  const showToastError = useCallback((msg) => {
+    setToastError(msg);
+    if (toastErrorTimerRef.current) clearTimeout(toastErrorTimerRef.current);
+    toastErrorTimerRef.current = setTimeout(() => setToastError(''), 4000);
+  }, []);
+
+  const dismissToastError = useCallback(() => {
+    setToastError('');
+    if (toastErrorTimerRef.current) {
+      clearTimeout(toastErrorTimerRef.current);
+      toastErrorTimerRef.current = null;
+    }
+  }, []);
 
   const showChatError = useCallback((msg) => {
     setChatError(msg);
@@ -677,6 +449,7 @@ function MetaverseMapInner({ username, avatarEmoji }) {
   useEffect(() => () => {
     if (voiceErrorTimerRef.current) clearTimeout(voiceErrorTimerRef.current);
     if (chatErrorTimerRef.current) clearTimeout(chatErrorTimerRef.current);
+    if (toastErrorTimerRef.current) clearTimeout(toastErrorTimerRef.current);
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     if (moveTimerRef.current) clearTimeout(moveTimerRef.current);
   }, []);
@@ -728,26 +501,43 @@ function MetaverseMapInner({ username, avatarEmoji }) {
       setMyId(socket.id || null);
       setConnStatus('connected');
       socket.emit('join', {
+        guestId: myGuestId,
         lat: myPosRef.current.lat,
         lng: myPosRef.current.lng,
         name: username,
         emoji: avatarEmoji,
+      }, (res) => {
+        if (res && !res.ok) {
+          showToastError(res.error || 'Could not join server.');
+        }
       });
       // Rejoin the room we were in before reconnect if still tracked.
       if (joinedRoomIdRef.current) {
         socket.emit('joinRoom', { roomId: joinedRoomIdRef.current }, (res) => {
-          if (res && !res.ok) joinedRoomIdRef.current = null;
+          if (res && !res.ok) {
+            joinedRoomIdRef.current = null;
+            showToastError(res.error || 'Could not rejoin room.');
+          }
         });
       }
     };
 
-    const onDisconnect = () => {
+    const onDisconnect = (reason) => {
       setMyId(null);
       setConnStatus('reconnecting');
+      if (reason === 'io server disconnect') {
+        showToastError('Disconnected by server.');
+      }
     };
 
-    const onConnectError = () => {
+    const onConnectError = (err) => {
       setConnStatus('reconnecting');
+      showToastError(err?.message ? `Connection error: ${err.message}` : 'Connection error — retrying…');
+    };
+
+    const onSocketError = (err) => {
+      const msg = typeof err === 'string' ? err : err?.message;
+      showToastError(msg || 'Socket error occurred.');
     };
 
     const onReconnectAttempt = () => {
@@ -756,10 +546,44 @@ function MetaverseMapInner({ username, avatarEmoji }) {
 
     const onReconnectFailed = () => {
       setConnStatus('disconnected');
+      showToastError('Could not reconnect to server.');
+    };
+
+    const onPlayerJoined = ({ id, player }) => {
+      if (!id || !player) return;
+      setPlayers((prev) => ({ ...prev, [id]: player }));
+    };
+
+    const onPlayerMoved = ({ id, lat, lng, bearing, isMoving: moving }) => {
+      if (!id) return;
+      setPlayers((prev) => {
+        const existing = prev[id];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [id]: {
+            ...existing,
+            lat,
+            lng,
+            bearing: bearing !== undefined ? bearing : existing.bearing,
+            isMoving: moving !== undefined ? moving : existing.isMoving,
+          },
+        };
+      });
+    };
+
+    const onPlayerLeft = ({ id }) => {
+      if (!id) return;
+      setPlayers((prev) => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
     };
 
     const onChatMessage = (msg) => {
-      setChatMessages(prev => [...prev.slice(-99), msg]);
+      setChatMessages((prev) => [...prev.slice(-99), msg]);
       setShowChat(true);
     };
 
@@ -775,9 +599,13 @@ function MetaverseMapInner({ username, avatarEmoji }) {
     socket.on('connect', emitJoin);
     socket.on('disconnect', onDisconnect);
     socket.on('connect_error', onConnectError);
+    socket.on('error', onSocketError);
     socket.io.on('reconnect_attempt', onReconnectAttempt);
     socket.io.on('reconnect_failed', onReconnectFailed);
     socket.on('stateUpdate', setPlayers);
+    socket.on('playerJoined', onPlayerJoined);
+    socket.on('playerMoved', onPlayerMoved);
+    socket.on('playerLeft', onPlayerLeft);
     socket.on('roomsUpdate', setRooms);
     socket.on('chatMessage', onChatMessage);
     socket.on('voiceMessage', onVoiceMessage);
@@ -792,14 +620,18 @@ function MetaverseMapInner({ username, avatarEmoji }) {
       socket.off('connect', emitJoin);
       socket.off('disconnect', onDisconnect);
       socket.off('connect_error', onConnectError);
+      socket.off('error', onSocketError);
       socket.io.off('reconnect_attempt', onReconnectAttempt);
       socket.io.off('reconnect_failed', onReconnectFailed);
       socket.off('stateUpdate', setPlayers);
+      socket.off('playerJoined', onPlayerJoined);
+      socket.off('playerMoved', onPlayerMoved);
+      socket.off('playerLeft', onPlayerLeft);
       socket.off('roomsUpdate', setRooms);
       socket.off('chatMessage', onChatMessage);
       socket.off('voiceMessage', onVoiceMessage);
     };
-  }, [username, avatarEmoji]);
+  }, [myGuestId, username, avatarEmoji, showToastError]);
 
   // ── Sync server-side room membership with active room/range ──
   useEffect(() => {
@@ -819,11 +651,13 @@ function MetaverseMapInner({ username, avatarEmoji }) {
           joinedRoomIdRef.current = targetRoomId;
         } else {
           joinedRoomIdRef.current = null;
-          showChatError(res.error || 'Could not join room');
+          const msg = res.error || 'Could not join room';
+          showChatError(msg);
+          showToastError(msg);
         }
       });
     }
-  }, [activeRoom, inActiveRoomRange, myId, showChatError]);
+  }, [activeRoom, inActiveRoomRange, myId, showChatError, showToastError]);
 
   // ── Cancel room placement / modal on Escape ───────────────────
   useEffect(() => {
@@ -1024,7 +858,11 @@ function MetaverseMapInner({ username, avatarEmoji }) {
         reader.onloadend = () => {
           if (typeof reader.result !== 'string') return;
           socket.emit('voiceMessage', { audioData: reader.result }, (res) => {
-            if (res && !res.ok) showVoiceError(res.error || 'Voice message failed.');
+            if (res && !res.ok) {
+              const msg = res.error || 'Voice message failed.';
+              showVoiceError(msg);
+              showToastError(msg);
+            }
           });
         };
         reader.readAsDataURL(blob);
@@ -1038,7 +876,7 @@ function MetaverseMapInner({ username, avatarEmoji }) {
       setVoiceTalking(false);
       showVoiceError(err?.name === 'NotAllowedError' ? 'Microphone access denied.' : 'Could not access microphone.');
     }
-  }, [showVoiceError]);
+  }, [showVoiceError, showToastError]);
 
   const stopVoice = useCallback(() => {
     voiceActiveRef.current = false;
@@ -1067,7 +905,9 @@ function MetaverseMapInner({ username, avatarEmoji }) {
     if (!pendingRoomPos) return;
     socket.emit('createRoom', { name, lat: pendingRoomPos.lat, lng: pendingRoomPos.lng }, (res) => {
       if (res && !res.ok) {
-        showChatError(res.error || 'Could not create room');
+        const msg = res.error || 'Could not create room';
+        showChatError(msg);
+        showToastError(msg);
         setShowChat(true);
       }
     });
@@ -1077,7 +917,9 @@ function MetaverseMapInner({ username, avatarEmoji }) {
   const handleDeleteRoom = (roomId) => {
     socket.emit('deleteRoom', { roomId }, (res) => {
       if (res && !res.ok) {
-        showChatError(res.error || 'Could not delete room');
+        const msg = res.error || 'Could not delete room';
+        showChatError(msg);
+        showToastError(msg);
       } else if (selectedRoomId === roomId) {
         setSelectedRoomId(null);
       }
@@ -1087,7 +929,9 @@ function MetaverseMapInner({ username, avatarEmoji }) {
   const handleSendChat = (text) => {
     socket.emit('chatMessage', { text, roomId: activeRoom?.id || null }, (res) => {
       if (res && !res.ok) {
-        showChatError(res.error || 'Message failed');
+        const msg = res.error || 'Message failed';
+        showChatError(msg);
+        showToastError(msg);
       }
     });
   };
@@ -1233,68 +1077,21 @@ function MetaverseMapInner({ username, avatarEmoji }) {
       {/* ── Top overlays: stacked column on mobile, positioned corners on desktop ── */}
       <div className="mm-top-overlay">
         {/* ── HUD: Top-Left ── */}
-        <div className="mm-hud-wrap">
-          <div className="mm-hud">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 9, marginBottom: 6 }}>
-              <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(79,142,247,0.15)', border: '1px solid rgba(79,142,247,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#4f8ef7', flexShrink: 0 }}>
-                <Icon.Globe />
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.25 }}>
-                <span style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 13.5, fontWeight: 700, color: '#f1f5f9', letterSpacing: '-0.01em', whiteSpace: 'nowrap' }}>Micro Metaverse</span>
-                <span style={{ fontSize: 11, fontWeight: 500, color: '#60a5fa', display: 'flex', alignItems: 'center', gap: 3, maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <Icon.MapPin size={11} />{location.shortName}
-                </span>
-              </div>
-              <button
-                onClick={copyPlaceLink}
-                title="Copy a link to this place"
-                style={{
-                  marginLeft: 'auto', flexShrink: 0,
-                  background: copyStatus === 'failed' ? 'rgba(239,68,68,0.15)' : 'rgba(79,142,247,0.12)',
-                  border: `1px solid ${copyStatus === 'failed' ? 'rgba(239,68,68,0.4)' : 'rgba(79,142,247,0.3)'}`,
-                  borderRadius: 7,
-                  color: copyStatus === 'failed' ? '#fca5a5' : '#93c5fd',
-                  fontFamily: "'Inter', sans-serif",
-                  fontSize: 10.5, fontWeight: 600, padding: '4px 8px', cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {copyLabel}
-              </button>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.06)', flexWrap: 'wrap' }}>
-              <div style={{ width: 6, height: 6, borderRadius: '50%', background: connDotColor, flexShrink: 0 }} title={connLabel} />
-              <span style={{ fontSize: 12 }}>{avatarEmoji}</span>
-              <span style={{ fontSize: 11.5, fontWeight: 500, color: '#94a3b8' }}>{username}</span>
-              <span style={{ marginLeft: 'auto', fontSize: 10, color: connDotColor, fontWeight: 500 }}>{connLabel}</span>
-            </div>
-            <div className="mm-hud-meta">
-              {hasNearby && (
-                <div style={{ marginTop: 5, fontSize: 10.5, color: '#22c55e', display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Icon.Users />Players nearby
-                </div>
-              )}
-              {activeRoom && (
-                <div style={{ marginTop: 4, fontSize: 10.5, color: '#a78bfa', display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Icon.Home />{activeRoom.name}
-                </div>
-              )}
-              {voiceTalking && (
-                <div style={{ marginTop: 4, fontSize: 10.5, color: '#f87171', display: 'flex', alignItems: 'center', gap: 5 }}>
-                  <Icon.Mic />Transmitting voice…
-                </div>
-              )}
-              {voiceError && (
-                <div style={{ marginTop: 4, fontSize: 10.5, color: '#fca5a5' }}>
-                  {voiceError}
-                </div>
-              )}
-            </div>
-            <div className="mm-hud-hints" style={{ marginTop: 7, fontSize: 10, color: '#334155' }}>
-              WASD · Arrow Keys{viewMode === 'character' ? ' · A/D to rotate' : ''}
-            </div>
-          </div>
-        </div>
+        <HUD
+          locationShortName={location.shortName}
+          copyStatus={copyStatus}
+          copyLabel={copyLabel}
+          onCopyLink={copyPlaceLink}
+          connDotColor={connDotColor}
+          connLabel={connLabel}
+          username={username}
+          avatarEmoji={avatarEmoji}
+          hasNearby={hasNearby}
+          activeRoom={activeRoom}
+          voiceTalking={voiceTalking}
+          voiceError={voiceError}
+          viewMode={viewMode}
+        />
 
         {/* ── Place search: top-centre ── */}
         <div className="mm-search-wrap">
@@ -1353,9 +1150,10 @@ function MetaverseMapInner({ username, avatarEmoji }) {
           messages={chatFilteredMessages}
           myId={myId}
           activeRoom={activeRoom}
-          canDeleteRoom={Boolean(activeRoom && myId && activeRoom.creatorId === myId)}
+          canDeleteRoom={Boolean(activeRoom && myGuestId && activeRoom.creatorId === myGuestId)}
           isSelectedRoom={Boolean(selectedRoom)}
           inRoomRange={inActiveRoomRange}
+          roomRadiusM={ROOM_RADIUS_M}
           chatError={chatError}
           onSend={handleSendChat}
           onDeleteRoom={handleDeleteRoom}
@@ -1368,21 +1166,16 @@ function MetaverseMapInner({ username, avatarEmoji }) {
       )}
 
       {/* ── D-Pad + Voice ── */}
-      <div className="mm-controls-cluster">
-        {/* D-pad grid */}
-        <div className="mm-dpad-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 44px)', gridTemplateRows: 'repeat(2, 44px)', gap: 5, marginBottom: 8 }}>
-          <div />
-          <DPadBtn icon={<Icon.ArrowUp />} label="Forward" handlers={getCtrlHandlers('w')} />
-          <div />
-          <DPadBtn icon={<Icon.ArrowLeft />} label="Left" handlers={getCtrlHandlers('a')} />
-          <DPadBtn icon={<Icon.ArrowDown />} label="Back" handlers={getCtrlHandlers('s')} />
-          <DPadBtn icon={<Icon.ArrowRight />} label="Right" handlers={getCtrlHandlers('d')} />
-        </div>
-        {/* Voice push-to-talk */}
-        <div style={{ display: 'flex', justifyContent: 'center' }}>
-          <MicButton onStart={startVoice} onStop={stopVoice} talking={voiceTalking} permitted={voicePermit} />
-        </div>
-      </div>
+      <DPad
+        getCtrlHandlers={getCtrlHandlers}
+        onStartVoice={startVoice}
+        onStopVoice={stopVoice}
+        voiceTalking={voiceTalking}
+        voicePermit={voicePermit}
+      />
+
+      {/* Global socket error toast */}
+      <ErrorToast message={toastError} onDismiss={dismissToastError} />
 
       {/* Status bar */}
       <div className="mm-status-bar">

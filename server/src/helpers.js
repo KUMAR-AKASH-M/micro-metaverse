@@ -4,6 +4,7 @@
 const CHAT_RADIUS = 100; // metres — text chat range
 const VOICE_RADIUS = 80; // metres — voice range
 const ROOM_RADIUS = 100; // metres — room join/chat range
+const INTEREST_RADIUS = 5000; // metres — spatial interest filter for player presence/deltas
 
 const MAX_NAME_LEN = 20;
 const MAX_ROOM_NAME_LEN = 30;
@@ -11,6 +12,8 @@ const MAX_CHAT_LEN = 300;
 const MAX_EMOJI_LEN = 16;
 const MAX_ROOM_ID_LEN = 100;
 const MAX_AUDIO_CHARS = 1_500_000; // ~1.1 MB binary audio base64 data URL
+
+const GUEST_ID_RE = /^[a-zA-Z0-9_-]{8,64}$/;
 
 const MAX_ROOMS_PER_USER = 5;
 const MAX_TOTAL_ROOMS = 200;
@@ -66,17 +69,52 @@ function serializeMap(map) {
   return Object.fromEntries(map);
 }
 
+function validateGuestId(guestId) {
+  if (typeof guestId !== 'string') {
+    return { ok: false, error: 'Invalid guestId' };
+  }
+  const trimmed = guestId.trim();
+  if (!GUEST_ID_RE.test(trimmed)) {
+    return { ok: false, error: 'Invalid guestId format' };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function toPublicPlayer(player) {
+  return {
+    lat: player.lat,
+    lng: player.lng,
+    name: player.name,
+    emoji: player.emoji,
+    bearing: player.bearing,
+    isMoving: player.isMoving,
+  };
+}
+
 function validateJoinPayload(payload) {
   if (!isPlainObject(payload)) {
     return { ok: false, error: 'Invalid join payload' };
   }
-  const { lat, lng, name, emoji } = payload;
+  const { lat, lng, name, emoji, guestId } = payload;
   if (!isValidCoords(lat, lng)) {
     return { ok: false, error: 'Invalid coordinates' };
   }
+  const parsedGuestId = validateGuestId(guestId);
+  if (!parsedGuestId.ok) {
+    return parsedGuestId;
+  }
   const cleanName = cleanText(name, MAX_NAME_LEN) || 'Anonymous';
   const cleanEmoji = cleanText(emoji, MAX_EMOJI_LEN) || DEFAULT_EMOJI;
-  return { ok: true, value: { lat, lng, name: cleanName, emoji: cleanEmoji } };
+  return {
+    ok: true,
+    value: {
+      lat,
+      lng,
+      name: cleanName,
+      emoji: cleanEmoji,
+      guestId: parsedGuestId.value,
+    },
+  };
 }
 
 function normalizeBearing(deg) {
@@ -222,6 +260,7 @@ module.exports = {
   CHAT_RADIUS,
   VOICE_RADIUS,
   ROOM_RADIUS,
+  INTEREST_RADIUS,
   MAX_NAME_LEN,
   MAX_ROOM_NAME_LEN,
   MAX_CHAT_LEN,
@@ -231,6 +270,7 @@ module.exports = {
   MAX_ROOMS_PER_USER,
   MAX_TOTAL_ROOMS,
   DEFAULT_EMOJI,
+  GUEST_ID_RE,
   RATE_LIMITS,
   haversine,
   isPlainObject,
@@ -238,6 +278,8 @@ module.exports = {
   cleanText,
   roomChannel,
   serializeMap,
+  toPublicPlayer,
+  validateGuestId,
   normalizeBearing,
   validateJoinPayload,
   validateMovePayload,

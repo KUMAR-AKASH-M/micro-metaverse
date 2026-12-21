@@ -17,9 +17,11 @@ const AVATARS = [
   { emoji: '🧑‍🎨', label: 'Artist' },
 ];
 
-export default function UsernameEntry({ onConfirm }) {
-  const [name,   setName]   = useState('');
-  const [avatar, setAvatar] = useState(AVATARS[0].emoji);
+export default function UsernameEntry({ onConfirm, initialName = '', initialEmoji = AVATARS[0].emoji }) {
+  const [name,   setName]   = useState(initialName);
+  const [avatar, setAvatar] = useState(
+    AVATARS.some((a) => a.emoji === initialEmoji) ? initialEmoji : AVATARS[0].emoji
+  );
   const [error,  setError]  = useState('');
   const [focused, setFocused] = useState(false);
 

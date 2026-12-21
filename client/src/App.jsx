@@ -1,8 +1,10 @@
 // client/src/App.jsx
 import React, { useState, Suspense, lazy } from 'react';
 import './index.css';
+import ErrorBoundary from './components/ErrorBoundary';
 import HomePage from './components/HomePage';
 import UsernameEntry from './components/UsernameEntry';
+import { getOrCreateIdentity, DEFAULT_AVATAR_EMOJI } from './lib/identity';
 
 const MetaverseMap = lazy(() => import('./components/Map'));
 
@@ -27,31 +29,47 @@ const MapFallback = () => (
 
 // Three stages: 'home' | 'username' | 'map'
 export default function App() {
-  const [stage, setStage] = useState('home');   // 'home' | 'username' | 'map'
-  const [username, setUsername] = useState('');
-  const [avatarEmoji, setAvatarEmoji] = useState('🧑‍💻');
+  const [stage, setStage] = useState('home'); // 'home' | 'username' | 'map'
+  const [identity, setIdentity] = useState(() =>
+    getOrCreateIdentity(typeof window !== 'undefined' ? window.localStorage : null)
+  );
 
   const handleEnterFromHome = () => setStage('username');
 
   const handleConfirmName = (name, emoji) => {
-    setUsername(name);
-    setAvatarEmoji(emoji);
+    const saved = getOrCreateIdentity(
+      typeof window !== 'undefined' ? window.localStorage : null,
+      { name, emoji: emoji || DEFAULT_AVATAR_EMOJI }
+    );
+    setIdentity(saved);
     setStage('map');
   };
 
   return (
-    <div className="mm-app-shell">
-      {stage === 'home' && (
-        <HomePage onEnter={handleEnterFromHome} />
-      )}
-      {stage === 'username' && (
-        <UsernameEntry onConfirm={handleConfirmName} />
-      )}
-      {stage === 'map' && (
-        <Suspense fallback={<MapFallback />}>
-          <MetaverseMap username={username} avatarEmoji={avatarEmoji} />
-        </Suspense>
-      )}
-    </div>
+    <ErrorBoundary>
+      <div className="mm-app-shell">
+        {stage === 'home' && (
+          <HomePage onEnter={handleEnterFromHome} />
+        )}
+        {stage === 'username' && (
+          <UsernameEntry
+            initialName={identity.name}
+            initialEmoji={identity.emoji}
+            onConfirm={handleConfirmName}
+          />
+        )}
+        {stage === 'map' && (
+          <ErrorBoundary>
+            <Suspense fallback={<MapFallback />}>
+              <MetaverseMap
+                guestId={identity.guestId}
+                username={identity.name || 'Anonymous'}
+                avatarEmoji={identity.emoji || DEFAULT_AVATAR_EMOJI}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        )}
+      </div>
+    </ErrorBoundary>
   );
 }
