@@ -68,14 +68,14 @@ function isEditableTarget(target) {
 }
 
 import {
-  Camera, Map, Plus, MessageSquare, MapPin, X,
+  Camera, Map as MapIcon, Plus, MessageSquare, MapPin, X,
   House, Mic, AlertTriangle, WifiOff,
 } from 'lucide-react';
 
 // Thin size-normalised wrappers so call-sites don't need to repeat size
 const Icon = {
   Camera:        (p) => <Camera        size={14} {...p} />,
-  Map:           (p) => <Map           size={14} {...p} />,
+  Map:           (p) => <MapIcon           size={14} {...p} />,
   Plus:          (p) => <Plus          size={14} {...p} />,
   MessageSquare: (p) => <MessageSquare size={14} {...p} />,
   MapPin:        (p) => <MapPin        size={14} {...p} />,
