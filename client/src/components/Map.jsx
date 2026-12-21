@@ -30,15 +30,41 @@ import io from 'socket.io-client';
 const socket = io(import.meta.env.VITE_SERVER_URL);
 const MAPBOX_TOKEN = import.meta.env.VITE_MAPBOX_TOKEN;
 
-const MOVE_STEP   = 0.00001;
-const MOVEMENT_KEYS = new Set(['w','a','s','d','arrowup','arrowdown','arrowleft','arrowright']);
-const CHAT_RADIUS_M = 100;
-const ROOM_JOIN_M   = 60;
+const METRES_PER_DEG_LAT = 111320;
+const MOVE_SPEED_MPS     = 60;  // metres per second (delta-time scaled)
+const ROTATE_SPEED_DPS   = 120; // degrees per second in character mode
+const MOVE_EMIT_INTERVAL = 80;  // ms (~12.5 Hz)
+const MOVEMENT_KEYS      = new Set(['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+const CHAT_RADIUS_M      = 100;
+const ROOM_JOIN_M        = 60;  // auto-select room when walking inside
+const ROOM_RADIUS_M      = 100; // matches server ROOM_RADIUS for join/chat
+
+function isEditableTarget(target) {
+  if (!target || typeof target !== 'object') return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  if (typeof target.closest === 'function' && target.closest('[contenteditable="true"]')) return true;
+  return false;
+}
+
+function pickAudioMimeType() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/ogg;codecs=opus',
+    'audio/mp4',
+  ];
+  return candidates.find((type) => MediaRecorder.isTypeSupported(type)) || '';
+}
 
 import {
   Camera, Map, Plus, MessageSquare, MapPin, Users, X, Send,
   Globe, House, ArrowUp, ArrowDown, ArrowLeft, ArrowRight,
-  Mic, MicOff,
+  Mic, MicOff, Trash2,
 } from 'lucide-react';
 
 // Thin size-normalised wrappers so call-sites don't need to repeat size
@@ -59,6 +85,7 @@ const Icon = {
   ArrowRight:    (p) => <ArrowRight    size={16} strokeWidth={2.5} {...p} />,
   Mic:           (p) => <Mic           size={16} {...p} />,
   MicOff:        (p) => <MicOff        size={16} {...p} />,
+  Trash:         (p) => <Trash2        size={13} {...p} />,
 };
 
 // ── Toolbar Button ──────────────────────────────────────────────
@@ -99,7 +126,11 @@ function ToolbarBtn({ icon, label, onClick, active, accentColor, badge }) {
 }
 
 // ── Room Marker ─────────────────────────────────────────────────
-function RoomMarker({ room, isNearby, onClick }) {
+function RoomMarker({ room, isNearby, isSelected, onClick }) {
+  const highlighted = isNearby || isSelected;
+  const color = isNearby ? '#22c55e' : isSelected ? '#c084fc' : '#a78bfa';
+  const ringBorder = isNearby ? 'rgba(34,197,94,0.5)' : isSelected ? 'rgba(192,132,252,0.65)' : 'rgba(139,92,246,0.4)';
+  const fillBg = isNearby ? 'rgba(34,197,94,0.15)' : isSelected ? 'rgba(192,132,252,0.2)' : 'rgba(139,92,246,0.15)';
   return (
     <Marker latitude={room.lat} longitude={room.lng} anchor="bottom">
       <div onClick={() => onClick && onClick(room)} title={room.name}
@@ -107,15 +138,16 @@ function RoomMarker({ room, isNearby, onClick }) {
         <div style={{ position: 'relative', width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{
             position: 'absolute', inset: -4, borderRadius: '50%',
-            border: `2px solid ${isNearby ? 'rgba(34,197,94,0.5)' : 'rgba(139,92,246,0.4)'}`,
+            border: `2px solid ${ringBorder}`,
             animation: 'pulse-ring 2.5s ease-out infinite',
+            pointerEvents: 'none',
           }} />
           <div style={{
             width: 40, height: 40, borderRadius: '50%',
-            background: isNearby ? 'rgba(34,197,94,0.15)' : 'rgba(139,92,246,0.15)',
-            border: `1.5px solid ${isNearby ? 'rgba(34,197,94,0.7)' : 'rgba(139,92,246,0.7)'}`,
+            background: fillBg,
+            border: `1.5px solid ${highlighted ? color : 'rgba(139,92,246,0.7)'}`,
             display: 'flex', alignItems: 'center', justifyContent: 'center',
-            color: isNearby ? '#22c55e' : '#a78bfa',
+            color,
             boxShadow: isNearby ? '0 0 12px rgba(34,197,94,0.3)' : '0 0 12px rgba(139,92,246,0.25)',
           }}>
             <Icon.Home />
@@ -123,7 +155,7 @@ function RoomMarker({ room, isNearby, onClick }) {
         </div>
         <div style={{
           marginTop: 5, background: 'rgba(10,14,26,0.93)',
-          border: `1px solid ${isNearby ? 'rgba(34,197,94,0.4)' : 'rgba(139,92,246,0.35)'}`,
+          border: `1px solid ${isNearby ? 'rgba(34,197,94,0.4)' : isSelected ? 'rgba(192,132,252,0.55)' : 'rgba(139,92,246,0.35)'}`,
           color: isNearby ? '#86efac' : '#c4b5fd',
           fontSize: 9, fontWeight: 600, padding: '2px 8px',
           borderRadius: 6, whiteSpace: 'nowrap',
@@ -138,7 +170,7 @@ function RoomMarker({ room, isNearby, onClick }) {
 }
 
 // ── Player Name Tag ─────────────────────────────────────────────
-function PlayerNameMarker({ pos, name, isMe }) {
+function PlayerNameMarker({ pos, name, emoji, isMe }) {
   return (
     <Marker latitude={pos.lat} longitude={pos.lng} anchor="bottom">
       <div style={{ transform: 'translateY(-62px)', pointerEvents: 'none', display: 'flex', justifyContent: 'center' }}>
@@ -151,8 +183,10 @@ function PlayerNameMarker({ pos, name, isMe }) {
           padding: '3px 9px', borderRadius: 6,
           whiteSpace: 'nowrap', letterSpacing: '0.01em',
           boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
+          display: 'flex', alignItems: 'center', gap: 5,
         }}>
-          {isMe ? `${name} · you` : name}
+          {emoji && <span style={{ fontSize: 12, lineHeight: 1 }}>{emoji}</span>}
+          <span>{isMe ? `${name} · you` : name}</span>
         </div>
       </div>
     </Marker>
@@ -160,11 +194,21 @@ function PlayerNameMarker({ pos, name, isMe }) {
 }
 
 // ── Chat Panel ──────────────────────────────────────────────────
-function ChatPanel({ messages, myId, activeRoom, onSend, onClose }) {
+function ChatPanel({
+  messages, myId, activeRoom, canDeleteRoom, isSelectedRoom,
+  inRoomRange, chatError, onSend, onDeleteRoom, onClearRoom, onClose,
+}) {
   const [text, setText] = useState('');
   const bottomRef = useRef(null);
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
-  const send = () => { const t = text.trim(); if (!t) return; onSend(t); setText(''); };
+  const sendDisabled = Boolean(activeRoom && !inRoomRange);
+  const send = () => {
+    if (sendDisabled) return;
+    const t = text.trim();
+    if (!t) return;
+    onSend(t);
+    setText('');
+  };
 
   return (
     <div style={{
@@ -176,18 +220,46 @@ function ChatPanel({ messages, myId, activeRoom, onSend, onClose }) {
       animation: 'slide-up 0.25s ease', overflow: 'hidden',
       fontFamily: "'Inter', sans-serif",
     }}>
-      <div style={{ padding: '11px 14px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
-          <div style={{ color: '#64748b' }}><Icon.MessageSquare /></div>
-          <span style={{ fontSize: 12, fontWeight: 600, color: '#94a3b8' }}>{activeRoom ? activeRoom.name : 'Nearby'}</span>
-          <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#22c55e', marginLeft: 2 }} />
+      <div style={{ padding: '11px 14px', borderBottom: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+          <div style={{ color: activeRoom ? '#a78bfa' : '#64748b', flexShrink: 0 }}><Icon.MessageSquare /></div>
+          <span style={{ fontSize: 12, fontWeight: 600, color: activeRoom ? '#c4b5fd' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {activeRoom ? activeRoom.name : 'Nearby'}
+          </span>
+          <div style={{ width: 5, height: 5, borderRadius: '50%', background: activeRoom && !inRoomRange ? '#f59e0b' : '#22c55e', marginLeft: 2, flexShrink: 0 }} />
         </div>
-        <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4 }}
-          onMouseEnter={e => e.currentTarget.style.color = '#94a3b8'}
-          onMouseLeave={e => e.currentTarget.style.color = '#475569'}>
-          <Icon.X />
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {isSelectedRoom && (
+            <button onClick={onClearRoom} title="Back to nearby chat"
+              style={{ background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 5, color: '#94a3b8', cursor: 'pointer', fontSize: 10, padding: '2px 6px' }}>
+              Nearby
+            </button>
+          )}
+          {canDeleteRoom && (
+            <button onClick={() => onDeleteRoom(activeRoom.id)} title="Delete room"
+              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', display: 'flex', padding: 3, borderRadius: 4 }}
+              onMouseEnter={e => e.currentTarget.style.background = 'rgba(239,68,68,0.12)'}
+              onMouseLeave={e => e.currentTarget.style.background = 'none'}>
+              <Icon.Trash />
+            </button>
+          )}
+          <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#475569', cursor: 'pointer', display: 'flex', padding: 2, borderRadius: 4 }}
+            onMouseEnter={e => e.currentTarget.style.color = '#94a3b8'}
+            onMouseLeave={e => e.currentTarget.style.color = '#475569'}>
+            <Icon.X />
+          </button>
+        </div>
       </div>
+      {activeRoom && !inRoomRange && (
+        <div style={{ padding: '6px 12px', background: 'rgba(245,158,11,0.1)', borderBottom: '1px solid rgba(245,158,11,0.2)', color: '#fcd34d', fontSize: 11 }}>
+          Move within {ROOM_RADIUS_M} m of this room to join and chat.
+        </div>
+      )}
+      {chatError && (
+        <div style={{ padding: '6px 12px', background: 'rgba(239,68,68,0.12)', borderBottom: '1px solid rgba(239,68,68,0.25)', color: '#fca5a5', fontSize: 11 }}>
+          {chatError}
+        </div>
+      )}
       <div style={{ overflowY: 'auto', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 5, minHeight: 120, maxHeight: 240 }}>
         {messages.length === 0 && (
           <p style={{ color: '#334155', fontSize: 12, textAlign: 'center', marginTop: 28, lineHeight: 1.6 }}>
@@ -198,7 +270,12 @@ function ChatPanel({ messages, myId, activeRoom, onSend, onClose }) {
           const isOwn = m.senderId === myId;
           return (
             <div key={i} style={{ alignSelf: isOwn ? 'flex-end' : 'flex-start', maxWidth: '85%' }}>
-              {!isOwn && <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginBottom: 2, paddingLeft: 2 }}>{m.senderName}</div>}
+              {!isOwn && (
+                <div style={{ fontSize: 10, fontWeight: 600, color: '#64748b', marginBottom: 2, paddingLeft: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {m.senderEmoji && <span>{m.senderEmoji}</span>}
+                  <span>{m.senderName}</span>
+                </div>
+              )}
               <div style={{
                 padding: '6px 10px',
                 borderRadius: isOwn ? '10px 10px 2px 10px' : '10px 10px 10px 2px',
@@ -214,20 +291,28 @@ function ChatPanel({ messages, myId, activeRoom, onSend, onClose }) {
       </div>
       <div style={{ display: 'flex', gap: 6, padding: '9px 12px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
         <input value={text} onChange={e => setText(e.target.value)}
+          disabled={sendDisabled}
           onKeyDown={e => e.key === 'Enter' && !e.shiftKey && (e.preventDefault(), send())}
-          placeholder="Message…"
+          placeholder={sendDisabled ? 'Move closer to chat…' : 'Message…'}
           style={{
             flex: 1, background: 'rgba(255,255,255,0.04)',
             border: '1px solid rgba(255,255,255,0.08)', borderRadius: 7,
             color: '#e2e8f0', fontFamily: "'Inter', sans-serif",
             fontSize: 12.5, padding: '7px 11px', outline: 'none',
+            opacity: sendDisabled ? 0.55 : 1,
           }}
           onFocus={e => e.target.style.borderColor = 'rgba(79,142,247,0.5)'}
           onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'}
         />
-        <button onClick={send} style={{ background: '#4f8ef7', border: 'none', borderRadius: 7, color: '#fff', padding: '7px 11px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          onMouseEnter={e => e.currentTarget.style.background = '#3b7ae3'}
-          onMouseLeave={e => e.currentTarget.style.background = '#4f8ef7'}>
+        <button onClick={send} disabled={sendDisabled}
+          style={{
+            background: '#4f8ef7', border: 'none', borderRadius: 7, color: '#fff',
+            padding: '7px 11px', cursor: sendDisabled ? 'not-allowed' : 'pointer',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            opacity: sendDisabled ? 0.45 : 1,
+          }}
+          onMouseEnter={e => !sendDisabled && (e.currentTarget.style.background = '#3b7ae3')}
+          onMouseLeave={e => !sendDisabled && (e.currentTarget.style.background = '#4f8ef7')}>
           <Icon.Send />
         </button>
       </div>
@@ -247,7 +332,10 @@ function CreateRoomModal({ onConfirm, onCancel }) {
         <h2 style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 18, fontWeight: 700, color: '#f1f5f9', textAlign: 'center', marginBottom: 6 }}>Create Room</h2>
         <p style={{ fontSize: 13, color: '#64748b', textAlign: 'center', marginBottom: 22, lineHeight: 1.65 }}>Name your room. Others nearby will see it on the map.</p>
         <input type="text" value={name} onChange={e => setName(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && name.trim() && onConfirm(name.trim())}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && name.trim()) onConfirm(name.trim());
+            if (e.key === 'Escape') onCancel();
+          }}
           placeholder="e.g. Study Group, Rooftop Hangout…" maxLength={30} autoFocus
           style={{ width: '100%', boxSizing: 'border-box', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 9, color: '#f1f5f9', fontFamily: "'Inter', sans-serif", fontSize: 14, padding: '11px 14px', outline: 'none', marginBottom: 14 }}
           onFocus={e => e.target.style.borderColor = 'rgba(139,92,246,0.6)'}
@@ -295,48 +383,51 @@ function DPadBtn({ icon, label, handlers }) {
 // ── Voice mic push-to-talk button ───────────────────────────────
 function MicButton({ onStart, onStop, talking, permitted }) {
   return (
-    <button
-      onPointerDown={e => { e.preventDefault(); onStart(); }}
-      onPointerUp={onStop}
-      onPointerLeave={onStop}
-      onPointerCancel={onStop}
-      title={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
-      style={{
-        width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
-        background: talking
-          ? 'rgba(239,68,68,0.25)'
-          : 'rgba(10,14,26,0.85)',
-        backdropFilter: 'blur(10px)',
-        border: `1px solid ${talking ? 'rgba(239,68,68,0.7)' : 'rgba(255,255,255,0.12)'}`,
-        borderRadius: 10,
-        color: talking ? '#fca5a5' : '#94a3b8',
-        cursor: 'pointer', transition: 'all 0.12s ease',
-        boxShadow: talking ? '0 0 14px rgba(239,68,68,0.35)' : '0 2px 8px rgba(0,0,0,0.35)',
-        animation: talking ? 'pulse-ring 1.5s ease-out infinite' : 'none',
-        position: 'relative',
-      }}
-    >
-      {talking ? <Icon.Mic /> : <Icon.MicOff />}
+    <div style={{ position: 'relative', width: 44, height: 44 }}>
       {talking && (
         <span style={{
           position: 'absolute', inset: -4, borderRadius: 14,
-          border: '2px solid rgba(239,68,68,0.4)',
+          border: '2px solid rgba(239,68,68,0.5)',
           animation: 'pulse-ring 1.2s ease-out infinite',
+          pointerEvents: 'none',
         }} />
       )}
-    </button>
+      <button
+        onPointerDown={e => { e.preventDefault(); onStart(); }}
+        onPointerUp={onStop}
+        onPointerLeave={onStop}
+        onPointerCancel={onStop}
+        title={permitted ? 'Hold to talk' : 'Voice chat (hold to talk)'}
+        style={{
+          width: 44, height: 44, display: 'flex', alignItems: 'center', justifyContent: 'center',
+          background: talking
+            ? 'rgba(239,68,68,0.25)'
+            : 'rgba(10,14,26,0.85)',
+          backdropFilter: 'blur(10px)',
+          border: `1px solid ${talking ? 'rgba(239,68,68,0.7)' : 'rgba(255,255,255,0.12)'}`,
+          borderRadius: 10,
+          color: talking ? '#fca5a5' : '#94a3b8',
+          cursor: 'pointer', transition: 'all 0.12s ease',
+          boxShadow: talking ? '0 0 14px rgba(239,68,68,0.35)' : '0 2px 8px rgba(0,0,0,0.35)',
+          position: 'relative',
+        }}
+      >
+        {talking ? <Icon.Mic /> : <Icon.MicOff />}
+      </button>
+    </div>
   );
 }
 
 // ── Main Map Component ──────────────────────────────────────────
 export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '🧑‍💻' }) {
+  const [myId, setMyId]                   = useState(() => socket.id || null);
   const [players, setPlayers]             = useState({});
   // Current place — from the share link (?lat=&lng=&name=), the last
   // saved spot, or the LPU default. The map, bounds and avatar all
   // follow this one value.
   const [location, setLocation]           = useState(() => initialLocation(window.location.search, window.localStorage));
   const [recents, setRecents]             = useState(() => loadRecents(window.localStorage));
-  const [copied, setCopied]               = useState(false);
+  const [copyStatus, setCopyStatus]       = useState('idle'); // 'idle' | 'copied' | 'failed'
   const [myPos, setMyPos]                 = useState({ lat: location.lat, lng: location.lng });
   const [isMoving, setIsMoving]           = useState(false);
   const [viewMode, setViewMode]           = useState('map');
@@ -349,28 +440,57 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   const [rooms, setRooms]                 = useState({});
   const [placingRoom, setPlacingRoom]     = useState(false);
   const [pendingRoomPos, setPendingRoomPos] = useState(null);
-  const [activeRoom, setActiveRoom]       = useState(null);
+  // Separate user-selected room from proximity room so players updates never evict a clicked room.
+  const [selectedRoomId, setSelectedRoomId] = useState(null);
+  const joinedRoomIdRef                   = useRef(null);
 
   // ── Chat ──────────────────────────────────────────────────────
   const [chatMessages, setChatMessages]   = useState([]);
   const [showChat, setShowChat]           = useState(false);
-  const [hasNearby, setHasNearby]         = useState(false);
+  const [chatError, setChatError]         = useState('');
 
   // ── Voice ─────────────────────────────────────────────────────
   const [voiceTalking, setVoiceTalking]   = useState(false);
   const [voicePermit, setVoicePermit]     = useState(false);
+  const [voiceError, setVoiceError]       = useState('');
   const mediaRecRef                       = useRef(null);
   const voiceChunks                       = useRef([]);
+  const voiceActiveRef                    = useRef(false);
+  const voiceErrorTimerRef                = useRef(null);
+  const chatErrorTimerRef                 = useRef(null);
+  const copyTimerRef                      = useRef(null);
 
-  const pressedKeysRef = useRef(new Set());
-  const myPosRef       = useRef({ lat: location.lat, lng: location.lng });
-  const isMovingRef    = useRef(false);
-  const viewModeRef    = useRef('map');
-  const bearingRef     = useRef(0);
-  const mapRef         = useRef(null);
+  const pressedKeysRef    = useRef(new Set());
+  const myPosRef          = useRef({ lat: location.lat, lng: location.lng });
+  const isMovingRef       = useRef(false);
+  const viewModeRef       = useRef('map');
+  const bearingRef        = useRef(0);
+  const mapRef            = useRef(null);
+  const lastMoveEmitRef   = useRef(0);
+  const pendingMoveRef    = useRef(null);
+  const moveTimerRef      = useRef(null);
 
   useEffect(() => { myPosRef.current = myPos; }, [myPos]);
   useEffect(() => { viewModeRef.current = viewMode; }, [viewMode]);
+
+  const showChatError = useCallback((msg) => {
+    setChatError(msg);
+    if (chatErrorTimerRef.current) clearTimeout(chatErrorTimerRef.current);
+    chatErrorTimerRef.current = setTimeout(() => setChatError(''), 3000);
+  }, []);
+
+  const showVoiceError = useCallback((msg) => {
+    setVoiceError(msg);
+    if (voiceErrorTimerRef.current) clearTimeout(voiceErrorTimerRef.current);
+    voiceErrorTimerRef.current = setTimeout(() => setVoiceError(''), 3500);
+  }, []);
+
+  useEffect(() => () => {
+    if (voiceErrorTimerRef.current) clearTimeout(voiceErrorTimerRef.current);
+    if (chatErrorTimerRef.current) clearTimeout(chatErrorTimerRef.current);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (moveTimerRef.current) clearTimeout(moveTimerRef.current);
+  }, []);
 
   // ── Camera mode switch ────────────────────────────────────────
   useEffect(() => {
@@ -392,85 +512,198 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     }
   }, [viewMode]);
 
+  // ── Derived proximity & room state ────────────────────────────
+  const hasNearby = useMemo(() => {
+    return Object.entries(players).some(([id, p]) => {
+      if (id === myId) return false;
+      return haversine(myPos.lat, myPos.lng, p.lat, p.lng) <= CHAT_RADIUS_M;
+    });
+  }, [myPos, players, myId]);
+
+  const nearbyRoom = useMemo(() => {
+    return Object.values(rooms).find((r) =>
+      haversine(myPos.lat, myPos.lng, r.lat, r.lng) <= ROOM_JOIN_M
+    ) || null;
+  }, [myPos, rooms]);
+
+  const selectedRoom = selectedRoomId ? (rooms[selectedRoomId] || null) : null;
+  const activeRoom = selectedRoom || nearbyRoom || null;
+  const inActiveRoomRange = useMemo(() => {
+    if (!activeRoom) return false;
+    return haversine(myPos.lat, myPos.lng, activeRoom.lat, activeRoom.lng) <= ROOM_RADIUS_M;
+  }, [activeRoom, myPos]);
+
   // ── Socket ───────────────────────────────────────────────────
   useEffect(() => {
-    socket.emit('join', { lat: location.lat, lng: location.lng, name: username });
-    socket.on('stateUpdate', setPlayers);
-    socket.on('roomsUpdate', setRooms);
-    socket.on('chatMessage', (msg) => {
+    const emitJoin = () => {
+      setMyId(socket.id || null);
+      socket.emit('join', {
+        lat: myPosRef.current.lat,
+        lng: myPosRef.current.lng,
+        name: username,
+        emoji: avatarEmoji,
+      });
+      // Rejoin the room we were in before reconnect if still tracked.
+      if (joinedRoomIdRef.current) {
+        socket.emit('joinRoom', { roomId: joinedRoomIdRef.current }, (res) => {
+          if (res && !res.ok) joinedRoomIdRef.current = null;
+        });
+      }
+    };
+
+    const onDisconnect = () => {
+      setMyId(null);
+    };
+
+    const onChatMessage = (msg) => {
       setChatMessages(prev => [...prev.slice(-99), msg]);
       setShowChat(true);
-    });
-    // Voice: receive and auto-play
-    socket.on('voiceMessage', ({ audioData }) => {
+    };
+
+    const onVoiceMessage = ({ audioData }) => {
       try {
         const audio = new Audio(audioData);
         audio.play().catch(() => {});
-      } catch (_) {}
-    });
+      } catch {
+        // Ignore playback errors (e.g. autoplay policy)
+      }
+    };
+
+    socket.on('connect', emitJoin);
+    socket.on('disconnect', onDisconnect);
+    socket.on('stateUpdate', setPlayers);
+    socket.on('roomsUpdate', setRooms);
+    socket.on('chatMessage', onChatMessage);
+    socket.on('voiceMessage', onVoiceMessage);
+
+    if (socket.connected) {
+      emitJoin();
+    }
+
     return () => {
+      socket.off('connect', emitJoin);
+      socket.off('disconnect', onDisconnect);
       socket.off('stateUpdate', setPlayers);
       socket.off('roomsUpdate', setRooms);
-      socket.off('chatMessage');
-      socket.off('voiceMessage');
+      socket.off('chatMessage', onChatMessage);
+      socket.off('voiceMessage', onVoiceMessage);
     };
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [username, avatarEmoji]);
 
-  // ── Proximity check ───────────────────────────────────────────
+  // ── Sync server-side room membership with active room/range ──
   useEffect(() => {
-    const pos = myPosRef.current;
-    const near = Object.entries(players).some(([id, p]) => {
-      if (id === socket.id) return false;
-      return haversine(pos.lat, pos.lng, p.lat, p.lng) <= CHAT_RADIUS_M;
-    });
-    setHasNearby(near);
-    const inRoom = Object.values(rooms).find(r =>
-      haversine(pos.lat, pos.lng, r.lat, r.lng) <= ROOM_JOIN_M
-    );
-    if (inRoom && (!activeRoom || activeRoom.id !== inRoom.id)) {
-      setActiveRoom(inRoom); setShowChat(true);
-    } else if (!inRoom && activeRoom) {
-      setActiveRoom(null);
-    }
-  }, [myPos, players, rooms]); // eslint-disable-line react-hooks/exhaustive-deps
+    const targetRoomId = activeRoom && inActiveRoomRange ? activeRoom.id : null;
+    const prevRoomId = joinedRoomIdRef.current;
 
-  // ── Movement loop ─────────────────────────────────────────────
+    if (targetRoomId === prevRoomId) return;
+
+    if (prevRoomId) {
+      socket.emit('leaveRoom', { roomId: prevRoomId });
+      joinedRoomIdRef.current = null;
+    }
+
+    if (targetRoomId) {
+      socket.emit('joinRoom', { roomId: targetRoomId }, (res) => {
+        if (!res || res.ok) {
+          joinedRoomIdRef.current = targetRoomId;
+        } else {
+          joinedRoomIdRef.current = null;
+          showChatError(res.error || 'Could not join room');
+        }
+      });
+    }
+  }, [activeRoom, inActiveRoomRange, myId, showChatError]);
+
+  // ── Cancel room placement / modal on Escape ───────────────────
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (placingRoom) setPlacingRoom(false);
+      if (pendingRoomPos) setPendingRoomPos(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [placingRoom, pendingRoomPos]);
+
+  // ── Throttled move emitter (~12 Hz + trailing flush) ──────────
+  const emitMoveThrottled = useCallback((nextPos) => {
+    const now = performance.now();
+    const elapsed = now - lastMoveEmitRef.current;
+    if (elapsed >= MOVE_EMIT_INTERVAL) {
+      lastMoveEmitRef.current = now;
+      pendingMoveRef.current = null;
+      if (moveTimerRef.current) {
+        clearTimeout(moveTimerRef.current);
+        moveTimerRef.current = null;
+      }
+      socket.emit('move', nextPos);
+      return;
+    }
+    pendingMoveRef.current = nextPos;
+    if (!moveTimerRef.current) {
+      moveTimerRef.current = setTimeout(() => {
+        moveTimerRef.current = null;
+        if (pendingMoveRef.current) {
+          lastMoveEmitRef.current = performance.now();
+          socket.emit('move', pendingMoveRef.current);
+          pendingMoveRef.current = null;
+        }
+      }, MOVE_EMIT_INTERVAL - elapsed);
+    }
+  }, []);
+
+  // ── Movement loop (delta-time + cos(lat) lng scaling) ─────────
   const moveTo = useCallback((nextPos) => {
     myPosRef.current = nextPos;
     setMyPos(nextPos);
-    socket.emit('move', nextPos);
-  }, []);
+    emitMoveThrottled(nextPos);
+  }, [emitMoveThrottled]);
 
-  const moveBy = useCallback((dLat, dLng) => {
+  const moveByMetres = useCallback((northM, eastM) => {
     const cur = myPosRef.current;
+    const dLat = northM / METRES_PER_DEG_LAT;
+    const cosLat = Math.max(0.01, Math.abs(Math.cos((cur.lat * Math.PI) / 180)));
+    const dLng = eastM / (METRES_PER_DEG_LAT * cosLat);
     const next = clampToArea(cur.lat + dLat, cur.lng + dLng, bounds);
     if (next.lat !== cur.lat || next.lng !== cur.lng) moveTo(next);
   }, [moveTo, bounds]);
 
   useEffect(() => {
+    const pressedKeys = pressedKeysRef.current;
     const handleKeyDown = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target)) return;
       const key = e.key.toLowerCase();
       if (!MOVEMENT_KEYS.has(key)) return;
       e.preventDefault();
-      pressedKeysRef.current.add(key);
+      pressedKeys.add(key);
     };
-    const handleKeyUp = (e) => { pressedKeysRef.current.delete(e.key.toLowerCase()); };
+    const handleKeyUp = (e) => { pressedKeys.delete(e.key.toLowerCase()); };
 
     let rafId = 0;
-    const tick = () => {
-      const keys = pressedKeysRef.current;
+    let lastNow = performance.now();
+
+    const tick = (now) => {
+      const dt = Math.min((now - lastNow) / 1000, 0.1);
+      lastNow = now;
+      const stepM = MOVE_SPEED_MPS * dt;
+      const keys = pressedKeys;
+
       if (viewModeRef.current === 'map') {
-        let dLat = 0, dLng = 0;
-        if (keys.has('w') || keys.has('arrowup'))    dLat += MOVE_STEP;
-        if (keys.has('s') || keys.has('arrowdown'))  dLat -= MOVE_STEP;
-        if (keys.has('a') || keys.has('arrowleft'))  dLng -= MOVE_STEP;
-        if (keys.has('d') || keys.has('arrowright')) dLng += MOVE_STEP;
-        const moving = dLat !== 0 || dLng !== 0;
+        let north = 0, east = 0;
+        if (keys.has('w') || keys.has('arrowup'))    north += 1;
+        if (keys.has('s') || keys.has('arrowdown'))  north -= 1;
+        if (keys.has('a') || keys.has('arrowleft'))  east  -= 1;
+        if (keys.has('d') || keys.has('arrowright')) east  += 1;
+        const moving = north !== 0 || east !== 0;
         if (moving !== isMovingRef.current) { isMovingRef.current = moving; setIsMoving(moving); }
         if (moving) {
-          const tb = Math.atan2(dLng, dLat) * (180 / Math.PI);
+          const len = Math.hypot(north, east);
+          const nNorm = north / len;
+          const eNorm = east / len;
+          const tb = Math.atan2(eNorm, nNorm) * (180 / Math.PI);
           if (tb !== bearingRef.current) { bearingRef.current = tb; setAvatarBearing(tb); }
-          moveBy(dLat, dLng);
+          moveByMetres(nNorm * stepM, eNorm * stepM);
         }
       } else {
         // Tank controls
@@ -478,7 +711,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         if (keys.has('a') || keys.has('arrowleft'))  rot -= 1;
         if (keys.has('d') || keys.has('arrowright')) rot += 1;
         if (rot !== 0) {
-          let nb = bearingRef.current + rot * 2;
+          let nb = bearingRef.current + rot * ROTATE_SPEED_DPS * dt;
           while (nb < -180) nb += 360;
           while (nb >  180) nb -= 360;
           bearingRef.current = nb; setAvatarBearing(nb);
@@ -490,7 +723,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         if (moving !== isMovingRef.current) { isMovingRef.current = moving; setIsMoving(moving); }
         if (moving) {
           const rad = bearingRef.current * (Math.PI / 180);
-          moveBy(Math.cos(rad) * fwd * MOVE_STEP, Math.sin(rad) * fwd * MOVE_STEP);
+          moveByMetres(Math.cos(rad) * fwd * stepM, Math.sin(rad) * fwd * stepM);
         }
         // Always follow character in character mode
         if (mapRef.current) {
@@ -501,7 +734,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
           while (diff >  180) diff -= 360;
           map.jumpTo({
             center: [myPosRef.current.lng, myPosRef.current.lat],
-            bearing: cb + diff * 0.12,
+            bearing: cb + diff * Math.min(1, dt * 7.5),
           });
         }
       }
@@ -515,42 +748,63 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       cancelAnimationFrame(rafId);
-      pressedKeysRef.current.clear();
-      isMovingRef.current = false; setIsMoving(false);
+      pressedKeys.clear();
+      isMovingRef.current = false;
+      setIsMoving(false);
     };
-  }, [moveBy]);
+  }, [moveByMetres]);
 
-  // ── Voice chat ────────────────────────────────────────────────
+  // ── Voice chat (PTT with race-safe cancel & error feedback) ───
   const startVoice = useCallback(async () => {
+    if (voiceActiveRef.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showVoiceError('Voice recording is not supported in this browser.');
+      return;
+    }
+    voiceActiveRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      // Released before getUserMedia resolved — clean up immediately.
+      if (!voiceActiveRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       setVoicePermit(true);
-      // Use available mimeType
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
-      const mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const preferredMime = pickAudioMimeType();
+      const mr = new MediaRecorder(stream, preferredMime ? { mimeType: preferredMime } : undefined);
       voiceChunks.current = [];
-      mr.addEventListener('dataavailable', e => {
+      mr.addEventListener('dataavailable', (e) => {
         if (e.data && e.data.size > 0) voiceChunks.current.push(e.data);
       });
       mr.addEventListener('stop', () => {
-        const blob = new Blob(voiceChunks.current, { type: mimeType || 'audio/webm' });
+        const realMime = mr.mimeType || preferredMime || 'audio/webm';
+        const blob = new Blob(voiceChunks.current, { type: realMime });
         voiceChunks.current = [];
-        stream.getTracks().forEach(t => t.stop());
+        stream.getTracks().forEach((t) => t.stop());
+        if (blob.size === 0) return;
         const reader = new FileReader();
-        reader.onloadend = () => socket.emit('voiceMessage', { audioData: reader.result });
+        reader.onerror = () => showVoiceError('Failed to encode voice clip.');
+        reader.onloadend = () => {
+          if (typeof reader.result !== 'string') return;
+          socket.emit('voiceMessage', { audioData: reader.result }, (res) => {
+            if (res && !res.ok) showVoiceError(res.error || 'Voice message failed.');
+          });
+        };
         reader.readAsDataURL(blob);
       });
       mr.start();
       mediaRecRef.current = mr;
       setVoiceTalking(true);
+      setVoiceError('');
     } catch (err) {
-      console.warn('Mic access denied:', err);
+      voiceActiveRef.current = false;
+      setVoiceTalking(false);
+      showVoiceError(err?.name === 'NotAllowedError' ? 'Microphone access denied.' : 'Could not access microphone.');
     }
-  }, []);
+  }, [showVoiceError]);
 
   const stopVoice = useCallback(() => {
+    voiceActiveRef.current = false;
     if (mediaRecRef.current && mediaRecRef.current.state !== 'inactive') {
       mediaRecRef.current.stop();
       mediaRecRef.current = null;
@@ -560,8 +814,8 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
 
   // ── Remote players (own player rendered separately) ───────────
   const remotePlayers = useMemo(() => {
-    return Object.entries(players).filter(([id]) => id !== socket.id);
-  }, [players]);
+    return Object.entries(players).filter(([id]) => id !== myId);
+  }, [players, myId]);
 
   // Rooms only near the current place — LPU rooms stay in LPU.
   const visibleRooms = useMemo(() => nearbyRooms(rooms, location), [rooms, location]);
@@ -573,12 +827,32 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   }, [placingRoom]);
 
   const handleCreateRoom = (name) => {
-    socket.emit('createRoom', { name, lat: pendingRoomPos.lat, lng: pendingRoomPos.lng });
+    if (!pendingRoomPos) return;
+    socket.emit('createRoom', { name, lat: pendingRoomPos.lat, lng: pendingRoomPos.lng }, (res) => {
+      if (res && !res.ok) {
+        showChatError(res.error || 'Could not create room');
+        setShowChat(true);
+      }
+    });
     setPendingRoomPos(null);
   };
 
+  const handleDeleteRoom = (roomId) => {
+    socket.emit('deleteRoom', { roomId }, (res) => {
+      if (res && !res.ok) {
+        showChatError(res.error || 'Could not delete room');
+      } else if (selectedRoomId === roomId) {
+        setSelectedRoomId(null);
+      }
+    });
+  };
+
   const handleSendChat = (text) => {
-    socket.emit('chatMessage', { text, roomId: activeRoom?.id || null });
+    socket.emit('chatMessage', { text, roomId: activeRoom?.id || null }, (res) => {
+      if (res && !res.ok) {
+        showChatError(res.error || 'Message failed');
+      }
+    });
   };
 
   // ── Change place ──────────────────────────────────────────────
@@ -593,6 +867,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
     const centre = { lat: next.lat, lng: next.lng };
     myPosRef.current = centre;
     setMyPos(centre);
+    lastMoveEmitRef.current = performance.now();
     socket.emit('move', centre);
     try {
       window.localStorage.setItem(LOCATION_STORAGE_KEY, JSON.stringify(next));
@@ -618,14 +893,16 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   }, []);
 
   const copyPlaceLink = useCallback(async () => {
+    const shareUrl = placeUrl(window.location.href, location);
     try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(shareUrl);
+      setCopyStatus('copied');
     } catch {
-      // Clipboard unavailable — nothing to show.
+      setCopyStatus('failed');
     }
-  }, []);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopyStatus('idle'), 2000);
+  }, [location]);
 
   const getCtrlHandlers = useCallback((key) => ({
     onPointerDown: (e) => { e.preventDefault(); pressedKeysRef.current.add(key); },
@@ -635,12 +912,14 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
   }), []);
 
   const chatFilteredMessages = useMemo(() => {
-    if (activeRoom) return chatMessages.filter(m => m.roomId === activeRoom.id || !m.roomId);
+    if (activeRoom) return chatMessages.filter(m => m.roomId === activeRoom.id);
     return chatMessages.filter(m => !m.roomId);
   }, [chatMessages, activeRoom]);
 
-  const onlineCount = Object.keys(players).length + 1;
+  const playerCount = Object.keys(players).length;
+  const onlineCount = myId && players[myId] ? playerCount : playerCount + 1;
   const roomCount   = visibleRooms.length;
+  const copyLabel   = copyStatus === 'copied' ? 'Copied!' : copyStatus === 'failed' ? 'Copy failed' : 'Copy link';
 
   return (
     <div style={{ position: 'absolute', inset: 0, width: '100vw', height: '100vh', overflow: 'hidden' }}>
@@ -657,13 +936,10 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         antialias={true}
         cursor={placingRoom ? 'crosshair' : 'default'}
         onClick={handleMapClick}
-
       >
         <NavigationControl position="top-right" showCompass showZoom />
         <FullscreenControl position="top-right" />
         <ScaleControl position="bottom-right" />
-
-
 
         {/* 3D building extrusions */}
         <Layer {...{
@@ -690,7 +966,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         <Canvas latitude={myPos.lat} longitude={myPos.lng}>
           <ambientLight intensity={0.9} />
           <directionalLight position={[5, 12, 5]} intensity={1.0} />
-          <Avatar isMe={true} isMoving={isMoving} bearing={avatarBearing} name={username} />
+          <Avatar isMe={true} isMoving={isMoving} bearing={avatarBearing} name={username} emoji={avatarEmoji} />
         </Canvas>
 
         {/* ── REMOTE PLAYERS ── */}
@@ -698,21 +974,22 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
           <Canvas key={id} latitude={p.lat} longitude={p.lng}>
             <ambientLight intensity={0.9} />
             <directionalLight position={[5, 12, 5]} intensity={1.0} />
-            <Avatar isMe={false} isMoving={false} bearing={0} name={p.name || ''} />
+            <Avatar isMe={false} isMoving={false} bearing={0} name={p.name || ''} emoji={p.emoji || ''} />
           </Canvas>
         ))}
 
         {/* Name tags (HTML Markers) */}
-        <PlayerNameMarker pos={myPos} name={username} isMe={true} />
+        <PlayerNameMarker pos={myPos} name={username} emoji={avatarEmoji} isMe={true} />
         {remotePlayers.map(([id, p]) =>
-          p.name ? <PlayerNameMarker key={`nt-${id}`} pos={p} name={p.name} isMe={false} /> : null
+          p.name ? <PlayerNameMarker key={`nt-${id}`} pos={p} name={p.name} emoji={p.emoji || ''} isMe={false} /> : null
         )}
 
         {/* Room markers — only rooms near the current place */}
         {visibleRooms.map(room => (
           <RoomMarker key={room.id} room={room}
             isNearby={haversine(myPos.lat, myPos.lng, room.lat, room.lng) <= ROOM_JOIN_M}
-            onClick={() => { setActiveRoom(room); setShowChat(true); }}
+            isSelected={selectedRoomId === room.id}
+            onClick={() => { setSelectedRoomId(room.id); setShowChat(true); }}
           />
         ))}
 
@@ -754,16 +1031,20 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
             title="Copy a link to this place"
             style={{
               marginLeft: 'auto', pointerEvents: 'auto', flexShrink: 0,
-              background: 'rgba(79,142,247,0.12)', border: '1px solid rgba(79,142,247,0.3)',
-              borderRadius: 7, color: '#93c5fd', fontFamily: "'Inter', sans-serif",
+              background: copyStatus === 'failed' ? 'rgba(239,68,68,0.15)' : 'rgba(79,142,247,0.12)',
+              border: `1px solid ${copyStatus === 'failed' ? 'rgba(239,68,68,0.4)' : 'rgba(79,142,247,0.3)'}`,
+              borderRadius: 7,
+              color: copyStatus === 'failed' ? '#fca5a5' : '#93c5fd',
+              fontFamily: "'Inter', sans-serif",
               fontSize: 10.5, fontWeight: 600, padding: '4px 8px', cursor: 'pointer',
             }}
           >
-            {copied ? 'Copied!' : 'Copy link'}
+            {copyLabel}
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.06)' }}>
           <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#22c55e', flexShrink: 0 }} />
+          <span style={{ fontSize: 12 }}>{avatarEmoji}</span>
           <span style={{ fontSize: 11.5, fontWeight: 500, color: '#94a3b8' }}>{username}</span>
         </div>
         {hasNearby && (
@@ -781,6 +1062,11 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
             <Icon.Mic />Transmitting voice…
           </div>
         )}
+        {voiceError && (
+          <div style={{ marginTop: 6, fontSize: 10.5, color: '#fca5a5' }}>
+            {voiceError}
+          </div>
+        )}
         <div style={{ marginTop: 8, fontSize: 10, color: '#334155' }}>WASD · Arrow Keys · {viewMode === 'character' ? 'A/D to rotate' : ''}</div>
       </div>
 
@@ -795,7 +1081,7 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
         <ToolbarBtn
           icon={placingRoom ? <Icon.MapPin /> : <Icon.Plus />}
           label={placingRoom ? 'Click to place…' : 'Create Room'}
-          onClick={() => setPlacingRoom(true)}
+          onClick={() => setPlacingRoom(p => !p)}
           active={placingRoom} accentColor="#7c3aed"
         />
         <ToolbarBtn
@@ -816,13 +1102,24 @@ export default function MetaverseMap({ username = 'Anonymous', avatarEmoji = '�
           pointerEvents: 'none', zIndex: 30, animation: 'fadeIn 0.2s ease',
           display: 'flex', alignItems: 'center', gap: 8,
         }}>
-          <Icon.MapPin /> Click anywhere on the map to place your room
+          <Icon.MapPin /> Click anywhere on the map to place your room (Esc to cancel)
         </div>
       )}
 
       {showChat && (
-        <ChatPanel messages={chatFilteredMessages} myId={socket.id} activeRoom={activeRoom}
-          onSend={handleSendChat} onClose={() => setShowChat(false)} />
+        <ChatPanel
+          messages={chatFilteredMessages}
+          myId={myId}
+          activeRoom={activeRoom}
+          canDeleteRoom={Boolean(activeRoom && myId && activeRoom.creatorId === myId)}
+          isSelectedRoom={Boolean(selectedRoom)}
+          inRoomRange={inActiveRoomRange}
+          chatError={chatError}
+          onSend={handleSendChat}
+          onDeleteRoom={handleDeleteRoom}
+          onClearRoom={() => setSelectedRoomId(null)}
+          onClose={() => setShowChat(false)}
+        />
       )}
       {pendingRoomPos && (
         <CreateRoomModal onConfirm={handleCreateRoom} onCancel={() => setPendingRoomPos(null)} />

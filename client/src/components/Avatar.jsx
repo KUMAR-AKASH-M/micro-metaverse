@@ -7,7 +7,7 @@ import { clone } from 'three/examples/jsm/utils/SkeletonUtils';
 import * as THREE from 'three';
 import cesiumManUrl from '../assets/CesiumMan.glb';
 
-export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '' }) {
+export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '', emoji = '' }) {
   const groupRef = useRef();
   const gltf     = useLoader(GLTFLoader, cesiumManUrl);
 
@@ -93,7 +93,7 @@ export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '' 
             letterSpacing: '0.01em',
             userSelect: 'none',
           }}>
-            {name}
+            {emoji ? `${emoji} ${name}` : name}
           </div>
         </Html>
       )}
