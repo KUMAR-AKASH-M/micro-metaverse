@@ -309,6 +309,7 @@ function RemotePlayer({ player }) {
           isMe={false}
           isMoving={Boolean(player.isMoving)}
           bearing={Number.isFinite(player.bearing) ? player.bearing : 0}
+          seed={player.name || ''}
         />
       </Canvas>
       {player.name && (
