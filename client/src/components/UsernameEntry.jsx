@@ -54,15 +54,7 @@ export default function UsernameEntry({ onConfirm }) {
       }} />
 
       {/* Card */}
-      <div style={{
-        position: 'relative', zIndex: 1,
-        background: '#0c1221',
-        border: '1px solid rgba(255,255,255,0.09)',
-        borderRadius: 20, padding: '40px 36px',
-        width: 420, maxWidth: '92vw',
-        boxShadow: '0 20px 60px rgba(0,0,0,0.55)',
-        animation: 'fadeInUp 0.35s ease both',
-      }}>
+      <div className="mm-username-card">
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 28 }}>
           <div style={{

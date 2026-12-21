@@ -58,7 +58,7 @@ function createMetaverseServer({ allowedOrigins } = {}) {
   const app = express();
   app.use(cors({ origin: corsOrigin }));
 
-  const players = new Map(); // socketId -> { lat, lng, name, emoji }
+  const players = new Map(); // socketId -> { lat, lng, name, emoji, bearing, isMoving }
   const rooms = new Map();   // roomId   -> { id, name, lat, lng, creatorId, createdAt }
   const rateLimiter = createRateLimiter();
 
@@ -111,7 +111,7 @@ function createMetaverseServer({ allowedOrigins } = {}) {
         return;
       }
       const { lat, lng, name, emoji } = parsed.value;
-      const player = { lat, lng, name, emoji };
+      const player = { lat, lng, name, emoji, bearing: 0, isMoving: false };
       players.set(socket.id, player);
       leaveOutOfRangeRooms(socket, player);
       emitState();
@@ -130,6 +130,8 @@ function createMetaverseServer({ allowedOrigins } = {}) {
 
       player.lat = parsed.value.lat;
       player.lng = parsed.value.lng;
+      if (parsed.value.bearing !== undefined) player.bearing = parsed.value.bearing;
+      if (parsed.value.isMoving !== undefined) player.isMoving = parsed.value.isMoving;
       leaveOutOfRangeRooms(socket, player);
       emitState();
     });
@@ -325,11 +327,45 @@ function createMetaverseServer({ allowedOrigins } = {}) {
 
 if (require.main === module) {
   const PORT = Number(process.env.PORT) || 3001;
-  const { server, allowedOrigins } = createMetaverseServer();
+  const { server, io, allowedOrigins } = createMetaverseServer();
   server.listen(PORT, () => {
     console.log(`Metaverse server running on port ${PORT}`);
     console.log(`Allowed CORS origins: ${allowedOrigins.join(', ')}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, shutting down gracefully...`);
+
+    const forceTimer = setTimeout(() => {
+      console.error('Forced shutdown after timeout.');
+      process.exit(1);
+    }, 5000);
+    forceTimer.unref();
+
+    io.close(() => {
+      if (!server.listening) {
+        clearTimeout(forceTimer);
+        console.log('Server stopped cleanly.');
+        process.exit(0);
+        return;
+      }
+      server.close((err) => {
+        clearTimeout(forceTimer);
+        if (err && err.code !== 'ERR_SERVER_NOT_RUNNING') {
+          console.error('Error closing HTTP server:', err);
+          process.exit(1);
+        }
+        console.log('Server stopped cleanly.');
+        process.exit(0);
+      });
+    });
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = { createMetaverseServer, parseAllowedOrigins, DEFAULT_ALLOWED_ORIGINS };

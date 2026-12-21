@@ -18,8 +18,6 @@ const FEATURES = [
 ];
 
 export default function HomePage({ onEnter }) {
-  const [emailHover, setEmailHover] = useState(false);
-
   return (
     <div style={{
       width: '100%', height: '100%', overflowY: 'auto',
@@ -43,14 +41,7 @@ export default function HomePage({ onEnter }) {
       }} />
 
       {/* ── NAV ── */}
-      <nav style={{
-        position: 'sticky', top: 0, zIndex: 50,
-        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-        padding: '0 40px', height: 60,
-        background: 'rgba(6,8,15,0.85)',
-        backdropFilter: 'blur(16px)',
-        borderBottom: '1px solid rgba(255,255,255,0.06)',
-      }}>
+      <nav className="mm-home-nav">
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <div style={{
             width: 32, height: 32, borderRadius: 9,
@@ -66,8 +57,8 @@ export default function HomePage({ onEnter }) {
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <span style={{ fontSize: 13, color: '#475569' }}>Anywhere on Earth</span>
+        <div className="mm-home-nav-right">
+          <span className="mm-home-nav-tagline" style={{ fontSize: 13, color: '#475569' }}>Anywhere on Earth</span>
           <button
             onClick={onEnter}
             style={{
@@ -87,11 +78,7 @@ export default function HomePage({ onEnter }) {
       </nav>
 
       {/* ── HERO ── */}
-      <section style={{
-        position: 'relative', zIndex: 1,
-        display: 'flex', flexDirection: 'column', alignItems: 'center',
-        textAlign: 'center', padding: '110px 24px 80px',
-      }}>
+      <section className="mm-home-hero">
         {/* Eyebrow tag */}
         <div style={{
           display: 'inline-flex', alignItems: 'center', gap: 7,
@@ -169,22 +156,14 @@ export default function HomePage({ onEnter }) {
         </div>
 
         {/* Stats strip */}
-        <div style={{
-          display: 'flex', gap: 0, marginTop: 72,
-          border: '1px solid rgba(255,255,255,0.07)',
-          borderRadius: 12, overflow: 'hidden',
-          background: 'rgba(255,255,255,0.02)',
-        }}>
+        <div className="mm-home-stats">
           {[
             { val: '3D',    lbl: 'World Map' },
             { val: 'Live',  lbl: 'Multiplayer' },
             { val: '100m',  lbl: 'Chat Range' },
             { val: 'WebGL', lbl: 'Renderer' },
-          ].map((s, i, arr) => (
-            <div key={i} style={{
-              padding: '20px 36px', textAlign: 'center',
-              borderRight: i < arr.length - 1 ? '1px solid rgba(255,255,255,0.07)' : 'none',
-            }}>
+          ].map((s, i) => (
+            <div key={i} className="mm-home-stat">
               <div style={{ fontFamily: "'Space Grotesk', sans-serif", fontSize: 22, fontWeight: 700, color: '#f1f5f9', letterSpacing: '-0.02em' }}>{s.val}</div>
               <div style={{ fontSize: 11, color: '#334155', marginTop: 3, letterSpacing: '0.05em', textTransform: 'uppercase' }}>{s.lbl}</div>
             </div>
@@ -193,11 +172,7 @@ export default function HomePage({ onEnter }) {
       </section>
 
       {/* ── FEATURES ── */}
-      <section style={{
-        position: 'relative', zIndex: 1,
-        padding: '40px 40px 80px',
-        maxWidth: 1040, margin: '0 auto', width: '100%',
-      }}>
+      <section className="mm-home-section">
         <div style={{ marginBottom: 40 }}>
           <div style={{
             display: 'inline-block', padding: '4px 12px',
@@ -224,17 +199,8 @@ export default function HomePage({ onEnter }) {
       </section>
 
       {/* ── CTA BAND ── */}
-      <section style={{
-        position: 'relative', zIndex: 1,
-        padding: '0 40px 80px', maxWidth: 1040, margin: '0 auto', width: '100%',
-      }}>
-        <div style={{
-          background: 'rgba(79,142,247,0.06)',
-          border: '1px solid rgba(79,142,247,0.15)',
-          borderRadius: 16, padding: '48px 40px',
-          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-          flexWrap: 'wrap', gap: 24,
-        }}>
+      <section className="mm-home-cta-section">
+        <div className="mm-home-cta-band">
           <div>
             <h2 style={{
               fontFamily: "'Space Grotesk', sans-serif",

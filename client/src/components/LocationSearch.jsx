@@ -31,6 +31,20 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
     return () => document.removeEventListener('mousedown', onDocClick);
   }, []);
 
+  const resetSearchState = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setResults([]);
+    setError('');
+    setLoading(false);
+  };
+
+  // Abort any in-flight request on unmount.
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
   // Debounced search — 350 ms after the last keystroke. Only runs for
   // queries of 2+ characters; shorter queries are cleared in onChange.
   // Loading is set in onChange too, so the effect never sets state
@@ -44,24 +58,33 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
       abortRef.current = ctrl;
       try {
         const found = await searchPlaces(q, token, ctrl.signal);
+        if (abortRef.current !== ctrl) return;
         setResults(found);
         setError(found.length === 0 ? 'No places found' : '');
       } catch (err) {
-        if (err.name !== 'AbortError') {
+        if (err.name !== 'AbortError' && abortRef.current === ctrl) {
           setResults([]);
           setError('Search failed — check the Mapbox token');
         }
       } finally {
-        setLoading(false);
+        if (abortRef.current === ctrl) {
+          setLoading(false);
+          abortRef.current = null;
+        }
       }
     }, 350);
     return () => clearTimeout(t);
   }, [query, token]);
 
+  const handleClear = () => {
+    resetSearchState();
+    setQuery('');
+  };
+
   const pick = (loc) => {
     onSelect(loc);
+    resetSearchState();
     setQuery('');
-    setResults([]);
     setOpen(false);
   };
 
@@ -69,12 +92,12 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
   const showResults = open && query.trim().length >= 2;
 
   return (
-    <div ref={boxRef} style={{ position: 'relative', width: 'min(360px, 44vw)', fontFamily: "'Inter', sans-serif" }}>
+    <div ref={boxRef} className="mm-location-search" style={{ position: 'relative', fontFamily: "'Inter', sans-serif" }}>
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8,
         background: 'rgba(10,14,26,0.9)', backdropFilter: 'blur(14px)',
         border: '1px solid rgba(255,255,255,0.1)',
-        borderRadius: 10, padding: '9px 12px',
+        borderRadius: 10, padding: '8px 11px',
         boxShadow: '0 4px 20px rgba(0,0,0,0.4)',
         color: '#94a3b8',
       }}>
@@ -86,10 +109,9 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
             setQuery(v);
             setOpen(true);
             if (v.trim().length < 2) {
-              setResults([]);
-              setError('');
-              setLoading(false);
+              resetSearchState();
             } else {
+              setError('');
               setLoading(true);
             }
           }}
@@ -98,7 +120,7 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
             if (e.key === 'Escape') setOpen(false);
             if (e.key === 'Enter' && results.length > 0) pick(results[0]);
           }}
-          placeholder={currentName ? `You are in ${currentName} — search a place…` : 'Search a place…'}
+          placeholder={currentName ? `In ${currentName} — search…` : 'Search a place…'}
           style={{
             flex: 1, minWidth: 0, background: 'none', border: 'none',
             outline: 'none', color: '#e2e8f0', fontFamily: "'Inter', sans-serif",
@@ -108,7 +130,9 @@ export default function LocationSearch({ token, onSelect, recents, currentName }
         {loading && <span style={{ fontSize: 11, color: '#475569' }}>…</span>}
         {query && (
           <button
-            onClick={() => { setQuery(''); setResults([]); }}
+            type="button"
+            aria-label="Clear search"
+            onClick={handleClear}
             style={{ background: 'none', border: 'none', color: '#64748b', cursor: 'pointer', display: 'flex', padding: 0 }}
           >
             <Icon.X />

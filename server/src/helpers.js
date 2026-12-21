@@ -79,15 +79,35 @@ function validateJoinPayload(payload) {
   return { ok: true, value: { lat, lng, name: cleanName, emoji: cleanEmoji } };
 }
 
+function normalizeBearing(deg) {
+  let b = deg % 360;
+  if (b > 180) b -= 360;
+  if (b < -180) b += 360;
+  return b === 0 ? 0 : b;
+}
+
 function validateMovePayload(payload) {
   if (!isPlainObject(payload)) {
     return { ok: false, error: 'Invalid move payload' };
   }
-  const { lat, lng } = payload;
+  const { lat, lng, bearing, isMoving } = payload;
   if (!isValidCoords(lat, lng)) {
     return { ok: false, error: 'Invalid coordinates' };
   }
-  return { ok: true, value: { lat, lng } };
+  const value = { lat, lng };
+  if (bearing !== undefined) {
+    if (typeof bearing !== 'number' || !Number.isFinite(bearing)) {
+      return { ok: false, error: 'Invalid bearing' };
+    }
+    value.bearing = normalizeBearing(bearing);
+  }
+  if (isMoving !== undefined) {
+    if (typeof isMoving !== 'boolean') {
+      return { ok: false, error: 'Invalid isMoving flag' };
+    }
+    value.isMoving = isMoving;
+  }
+  return { ok: true, value };
 }
 
 function validateCreateRoomPayload(payload) {
@@ -218,6 +238,7 @@ module.exports = {
   cleanText,
   roomChannel,
   serializeMap,
+  normalizeBearing,
   validateJoinPayload,
   validateMovePayload,
   validateCreateRoomPayload,

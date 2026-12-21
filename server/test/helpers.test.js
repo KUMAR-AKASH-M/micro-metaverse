@@ -64,13 +64,24 @@ test('validateJoinPayload handles malformed inputs and trims/caps fields', () =>
   assert.equal(okLong.value.emoji, '🚀');
 });
 
-test('validateMovePayload guards against null and invalid coords', () => {
+test('validateMovePayload guards against null, invalid coords, bearing, and isMoving', () => {
   assert.equal(validateMovePayload(null).ok, false);
   assert.equal(validateMovePayload({ lat: NaN, lng: 10 }).ok, false);
   assert.deepEqual(validateMovePayload({ lat: 12.3, lng: 45.6 }), {
     ok: true,
     value: { lat: 12.3, lng: 45.6 },
   });
+  assert.deepEqual(validateMovePayload({ lat: 12.3, lng: 45.6, bearing: 270, isMoving: true }), {
+    ok: true,
+    value: { lat: 12.3, lng: 45.6, bearing: -90, isMoving: true },
+  });
+  assert.deepEqual(validateMovePayload({ lat: 12.3, lng: 45.6, bearing: -270, isMoving: false }), {
+    ok: true,
+    value: { lat: 12.3, lng: 45.6, bearing: 90, isMoving: false },
+  });
+  assert.equal(validateMovePayload({ lat: 12.3, lng: 45.6, bearing: NaN }).ok, false);
+  assert.equal(validateMovePayload({ lat: 12.3, lng: 45.6, bearing: '90' }).ok, false);
+  assert.equal(validateMovePayload({ lat: 12.3, lng: 45.6, isMoving: 'true' }).ok, false);
 });
 
 test('validateCreateRoomPayload requires non-empty name and caps length', () => {

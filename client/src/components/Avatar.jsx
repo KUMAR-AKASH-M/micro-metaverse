@@ -1,13 +1,12 @@
 // client/src/components/Avatar.jsx
 import React, { useRef, useMemo, useEffect } from 'react';
 import { useFrame, useLoader } from '@react-three/fiber';
-import { Html } from '@react-three/drei';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils';
 import * as THREE from 'three';
 import cesiumManUrl from '../assets/CesiumMan.glb';
 
-export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '', emoji = '' }) {
+export default function Avatar({ isMe, isMoving = false, bearing = 0 }) {
   const groupRef = useRef();
   const gltf     = useLoader(GLTFLoader, cesiumManUrl);
 
@@ -38,21 +37,32 @@ export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '',
       walkRef.current  = action;
     }
 
-    // Material tint
-    clonedScene.traverse(child => {
-      if (child.isMesh && child.material) {
-        child.material = child.material.clone();
-        child.material.emissive = new THREE.Color(isMe ? '#041b4a' : '#1a0a38');
-        child.material.emissiveIntensity = isMe ? 0.5 : 0.4;
-      }
+    // Clone materials per avatar instance so tints don't collide; track for disposal.
+    const clonedMaterials = [];
+    const tint = (mat) => {
+      const copy = mat.clone();
+      copy.emissive = new THREE.Color(isMe ? '#041b4a' : '#1a0a38');
+      copy.emissiveIntensity = isMe ? 0.5 : 0.4;
+      clonedMaterials.push(copy);
+      return copy;
+    };
+
+    clonedScene.traverse((child) => {
+      if (!child.isMesh || !child.material) return;
+      child.material = Array.isArray(child.material)
+        ? child.material.map(tint)
+        : tint(child.material);
     });
 
     return () => {
       mixerRef.current?.stopAllAction();
       mixerRef.current = null;
       walkRef.current  = null;
+      for (const mat of clonedMaterials) {
+        mat.dispose();
+      }
     };
-  }, [clonedScene]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [clonedScene, isMe]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useFrame((_, delta) => {
     mixerRef.current?.update(delta);
@@ -70,33 +80,6 @@ export default function Avatar({ isMe, isMoving = false, bearing = 0, name = '',
   return (
     <group ref={groupRef} position={[0, 0, 0]}>
       <primitive object={clonedScene} scale={4.5} position={[0, 0.1, 0]} rotation={[0, Math.PI, 0]} />
-
-      {/* Floating name label — only in Three.js (character view) */}
-      {name && (
-        <Html
-          position={[0, 7.5, 0]}
-          center
-          distanceFactor={12}
-          zIndexRange={[100, 0]}
-          style={{ pointerEvents: 'none' }}
-        >
-          <div style={{
-            background: 'rgba(10,14,26,0.9)',
-            backdropFilter: 'blur(8px)',
-            border: `1px solid ${isMe ? 'rgba(34,197,94,0.5)' : 'rgba(148,163,184,0.25)'}`,
-            color: isMe ? '#86efac' : '#e2e8f0',
-            fontFamily: "'Inter', system-ui, sans-serif",
-            fontSize: '11px', fontWeight: 600,
-            padding: '3px 9px', borderRadius: '6px',
-            whiteSpace: 'nowrap',
-            boxShadow: '0 2px 8px rgba(0,0,0,0.5)',
-            letterSpacing: '0.01em',
-            userSelect: 'none',
-          }}>
-            {emoji ? `${emoji} ${name}` : name}
-          </div>
-        </Html>
-      )}
     </group>
   );
 }
